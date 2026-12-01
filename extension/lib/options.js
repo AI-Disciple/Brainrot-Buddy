@@ -6,7 +6,7 @@ const VERSION = 1;
 const MAX_BUDGET = 1440;                 // minutes per day
 const MAX_DELAY = 3600;                  // seconds
 const DAILY = '86400';                   // LeechBlock limitPeriod meaning "per day"
-const SITE_RE = /^(?=.*[a-z0-9])[a-z0-9*-]+(\.[a-z0-9*-]+)*$/;   // host pattern, '*' wildcards allowed
+export const SITE_RE = /^(?=.*[a-z0-9])[a-z0-9*-]+(\.[a-z0-9*-]+)*$/;   // host pattern, '*' wildcards allowed
 const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$|^24:00$/;
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
 

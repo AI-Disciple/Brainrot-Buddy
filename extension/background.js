@@ -4,6 +4,7 @@ import {
   evaluateUrl, hostFromUrl, hostMatchesPattern, normalizeUsage, isTightening, todayString,
   parseYouTube, normalizeAllowEntry, isChannelEntry, cleanSchedule,
 } from './lib/rules.js';
+import { SITE_RE } from './lib/options.js';
 import { verify } from './shared/crypto.js';
 import { parseFragment, approvalMessage, randomId, buildRequestUrl, isPublicKey, ACTIONS } from './shared/protocol.js';
 
@@ -61,7 +62,7 @@ const CHANNEL_CACHE_MAX = 200;
 const LOOKUP_RETRY_MS = 60_000;
 const failedLookups = new Map(); // videoId -> when the lookup failed; avoids re-waiting on the timeout at every sync
 async function channelOf(videoId) {
-  const { channelCache = {} } = await chrome.storage.session.get('channelCache');
+  const { channelCache = {} } = await chrome.storage.session.get('channelCache').catch(() => ({}));
   if (videoId in channelCache) return channelCache[videoId];
   if (Date.now() - (failedLookups.get(videoId) ?? -Infinity) < LOOKUP_RETRY_MS) return null;
   let channel = null;
@@ -120,6 +121,8 @@ function flush(s, now) {
   const mins = Math.min(Math.max(now - t.since, 0), MAX_INTERVAL_MS) / MIN;
   for (const k of t.keys) s.usage.minutes[k] = (s.usage.minutes[k] || 0) + mins;
   for (const k of t.delayKeys) s.delayState[k] = now;
+  // A delay is forgiven for 5 minutes, so older stamps (also those of deleted lists) are never read again.
+  for (const k of Object.keys(s.delayState)) if (now - s.delayState[k] > 5 * MIN) delete s.delayState[k];
 }
 
 // Only the focused window's active tab counts.
@@ -181,15 +184,31 @@ async function syncAndEnforce() {
   }
 }
 
+// The tick only matters once locked (budgets, delays, schedules), so setup mode never wakes the worker.
 async function ensureAlarm() {
-  if (!(await chrome.alarms.get('tick'))) await chrome.alarms.create('tick', { periodInMinutes: 0.5 });
+  try {
+    const { config } = await chrome.storage.local.get('config');
+    const has = !!(await chrome.alarms.get('tick'));
+    if (config?.phase === 'locked' && !has) await chrome.alarms.create('tick', { periodInMinutes: 0.5 });
+    else if (config?.phase !== 'locked' && has) await chrome.alarms.clear('tick');
+  } catch (e) {
+    console.error('Brainrot Buddy: alarm setup failed', e);
+  }
 }
 ensureAlarm();
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'tick') syncAndEnforce(); });
 chrome.tabs.onActivated.addListener(() => syncAndEnforce());
 chrome.tabs.onRemoved.addListener(() => syncAndEnforce());
 chrome.windows.onFocusChanged.addListener(() => syncAndEnforce());
-chrome.runtime.onStartup.addListener(() => syncAndEnforce());
+chrome.runtime.onStartup.addListener(async () => {
+  // An interval left open when the browser closed would otherwise be charged to the first tab after startup.
+  await withLock(async () => {
+    const s = await read();
+    s.tracking = null;
+    await write(s);
+  }).catch(() => {});
+  syncAndEnforce();
+});
 // Web pages plus the extension's own pages (a tab that lands on the blocked page must close its running interval).
 chrome.webNavigation.onCommitted.addListener((d) => {
   if (d.frameId !== 0) return;
@@ -291,17 +310,17 @@ function applyAction(s, p, minutes, now) {
 const newListId = () => 'l_' + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => (b % 36).toString(36)).join('');
 
 // Budgets and delays: numbers (or numeric strings) >= 0, anything else is dropped.
-function num(v) {
+function num(v, max) {
   const n = typeof v === 'string' && v.trim() ? Number(v) : v;
-  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined;
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.min(n, max) : undefined;
 }
 
 function cleanSite(e) {
   const site = String(e?.site ?? '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/\/.*$/, '');
-  if (!site) return null;
+  if (!SITE_RE.test(site)) return null; // same host-pattern rule as imported files; a bare "*" would match every site
   const out = { site };
-  const budget = num(e.dailyBudgetMinutes);
-  const delay = num(e.delaySeconds);
+  const budget = num(e.dailyBudgetMinutes, 1440);
+  const delay = num(e.delaySeconds, 3600);
   if (budget !== undefined) out.dailyBudgetMinutes = budget;
   if (delay !== undefined) out.delaySeconds = delay;
   return out;
@@ -482,7 +501,10 @@ async function handleMessage(msg, sender) {
       return withLock(() => saveConfig(msg.config));
     case 'lockIn': {
       const r = await withLock(lockIn);
-      if (r.ok) syncAndEnforce();
+      if (r.ok) {
+        await ensureAlarm();
+        syncAndEnforce();
+      }
       return r;
     }
     case 'getBlockInfo': {
