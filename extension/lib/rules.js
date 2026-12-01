@@ -9,21 +9,35 @@ export function entryKey(list, entry) {
 export function hostFromUrl(url) {
   try {
     const u = new URL(url);
-    return u.protocol === 'http:' || u.protocol === 'https:' ? u.hostname.toLowerCase() : null;
+    return u.protocol === 'http:' || u.protocol === 'https:' ? stripDots(u.hostname) : null;
   } catch {
     return null;
   }
 }
 
+// "youtube.com." (fully qualified, trailing dot) is the same site, so it must not slip past a match.
+const stripDots = (host) => String(host).toLowerCase().replace(/\.+$/, '');
+
+const globCache = new Map();
+function globRegex(p) {
+  let re = globCache.get(p);
+  if (!re) {
+    const glob = p.split('*').map(s => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+    re = new RegExp(`^(?:.*\\.)?${glob}$`);
+    if (globCache.size > 500) globCache.clear();
+    globCache.set(p, re);
+  }
+  return re;
+}
+
 // Pattern is host-only; without '*' it also matches subdomains; '*' is a glob.
 export function hostMatchesPattern(host, pattern) {
   if (!host) return false;
-  const h = String(host).toLowerCase();
+  const h = stripDots(host);
   const p = String(pattern).split('/')[0].trim().toLowerCase();
   if (!p) return false;
   if (!p.includes('*')) return h === p || h.endsWith('.' + p);
-  const glob = p.split('*').map(s => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-  return new RegExp(`^(?:.*\\.)?${glob}$`).test(h);
+  return globRegex(p).test(h);
 }
 
 const toMinutes = t => {
@@ -39,6 +53,24 @@ export function isScheduleActive(schedule, date) {
   return schedule.some(s =>
     (s.days || []).includes(day) &&
     (s.ranges || []).some(([start, end]) => mins >= toMinutes(start) && mins < toMinutes(end)));
+}
+
+const SCHEDULE_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+// Keeps only well-formed schedule rows (days 0-6, "HH:MM" ranges with start before end, end may be "24:00").
+// A malformed row would make isScheduleActive throw on every navigation, so the background cleans what it stores.
+export function cleanSchedule(rows) {
+  const out = [];
+  for (const row of Array.isArray(rows) ? rows.slice(0, 50) : []) {
+    const days = [...new Set(Array.isArray(row?.days) ? row.days : [])]
+      .filter(d => Number.isInteger(d) && d >= 0 && d <= 6).sort((a, b) => a - b);
+    const ranges = (Array.isArray(row?.ranges) ? row.ranges : []).slice(0, 50)
+      .filter(r => Array.isArray(r) && typeof r[0] === 'string' && typeof r[1] === 'string'
+        && SCHEDULE_TIME.test(r[0]) && (r[1] === '24:00' || SCHEDULE_TIME.test(r[1])) && r[0] < r[1])
+      .map(([s, e]) => [s, e]);
+    if (days.length && ranges.length) out.push({ days, ranges });
+  }
+  return out;
 }
 
 const pad = n => String(n).padStart(2, '0');
@@ -72,7 +104,7 @@ export function searchVideoHost(url) {
   } catch {
     return null;
   }
-  const host = u.hostname.toLowerCase();
+  const host = stripDots(u.hostname);
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
   const q = u.searchParams;
   const path = u.pathname;
@@ -112,7 +144,7 @@ const YT_HOSTS = new Set(['youtube.com', 'm.youtube.com', 'music.youtube.com', '
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
 function bareHost(host) {
-  return String(host).toLowerCase().replace(/^www\./, '');
+  return stripDots(host).replace(/^www\./, '');
 }
 
 // { videoId, channel } for a YouTube URL; channel is "@handle" or "channel/ID" on channel pages.
@@ -164,7 +196,7 @@ export const isChannelEntry = (e) => e.startsWith('@') || e.startsWith('channel/
 export function isAllowlisted(allowlist, url, channel = null) {
   if (!allowlist?.length) return false;
   const yt = parseYouTube(url);
-  const urlChannel = yt?.channel || (channel ? channel.toLowerCase() : null);
+  const urlChannel = (yt?.channel || channel || '').toLowerCase() || null; // channel/UC… ids keep their case in entries
   let u;
   try {
     u = new URL(url);
