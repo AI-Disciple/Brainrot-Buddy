@@ -2,7 +2,7 @@
 // between events. The adult-domain Set is the only module-level cache.
 import {
   evaluateUrl, hostFromUrl, hostMatchesPattern, normalizeUsage, isTightening, todayString,
-  parseYouTube, normalizeAllowEntry, isChannelEntry,
+  parseYouTube, normalizeAllowEntry, isChannelEntry, cleanSchedule,
 } from './lib/rules.js';
 import { verify } from './shared/crypto.js';
 import { parseFragment, approvalMessage, randomId, buildRequestUrl, isPublicKey, ACTIONS } from './shared/protocol.js';
@@ -72,19 +72,24 @@ function loadAdult() {
 // Cached in chrome.storage.session (survives worker restarts, cleared when the browser closes), capped in size.
 // Null when unknown (offline, private video, unusual channel URL).
 const CHANNEL_CACHE_MAX = 200;
+const LOOKUP_RETRY_MS = 60_000;
+const failedLookups = new Map(); // videoId -> when the lookup failed; avoids re-waiting on the timeout at every sync
 async function channelOf(videoId) {
   const { channelCache = {} } = await chrome.storage.session.get('channelCache');
   if (videoId in channelCache) return channelCache[videoId];
+  if (Date.now() - (failedLookups.get(videoId) ?? -Infinity) < LOOKUP_RETRY_MS) return null;
   let channel = null;
   try {
     const watch = `https://www.youtube.com/watch?v=${videoId}`;
     const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watch)}`, {
       credentials: 'omit', signal: AbortSignal.timeout(4000),
     });
-    if (!r.ok) return null;
+    if (!r.ok) throw new Error(String(r.status));
     channel = parseYouTube((await r.json()).author_url)?.channel ?? null;
   } catch {
-    return null; // not cached, so the next check retries
+    if (failedLookups.size > 100) failedLookups.clear();
+    failedLookups.set(videoId, Date.now());
+    return null; // not cached, so a later check retries
   }
   const keys = Object.keys(channelCache);
   if (keys.length >= CHANNEL_CACHE_MAX) delete channelCache[keys[0]];
@@ -160,6 +165,18 @@ async function syncLocked(now) {
   return enforce;
 }
 
+// Resolves the active video's channel (a network call, up to its timeout) before the lock is taken, so a slow
+// lookup never holds up saves and requests. The result lands in the session cache that decide() reads.
+async function warmChannel() {
+  try {
+    const { config } = await chrome.storage.local.get(['config']);
+    if (config?.phase !== 'locked' || !config.allowlist?.some(isChannelEntry)) return;
+    const tab = await activeTab();
+    const videoId = tab && parseYouTube(tab.url)?.videoId;
+    if (videoId) await channelOf(videoId);
+  } catch { /* the locked sync decides without it */ }
+}
+
 // Tab events arrive in bursts (session restore, closing many tabs). A sync that is already queued but not yet
 // started covers any later request, so those collapse into one.
 let syncQueued = false;
@@ -167,6 +184,7 @@ async function syncAndEnforce() {
   if (syncQueued) return;
   syncQueued = true;
   try {
+    await warmChannel();
     const tab = await withLock(() => {
       syncQueued = false;
       return syncLocked(Date.now());
@@ -187,11 +205,12 @@ chrome.tabs.onActivated.addListener(() => syncAndEnforce());
 chrome.tabs.onRemoved.addListener(() => syncAndEnforce());
 chrome.windows.onFocusChanged.addListener(() => syncAndEnforce());
 chrome.runtime.onStartup.addListener(() => syncAndEnforce());
+// Web pages plus the extension's own pages (a tab that lands on the blocked page must close its running interval).
 chrome.webNavigation.onCommitted.addListener((d) => {
   if (d.frameId !== 0) return;
   checkApproval(d.tabId, d.url);
   syncAndEnforce();
-});
+}, { url: [{ schemes: ['http', 'https', 'chrome-extension'] }] });
 chrome.webNavigation.onReferenceFragmentUpdated.addListener((d) => {
   if (d.frameId === 0) checkApproval(d.tabId, d.url);
 });
@@ -235,6 +254,8 @@ async function redeem(f) {
   return { ok: true, text, back: p.action === 'EXTEND' && hostFromUrl(p.originUrl) ? p.originUrl : null };
 }
 
+const repairSite = (pubKey) => `partner ${String(pubKey).slice(0, 12)}`;
+
 // Mutates s. Uses the signed site string where it matters, so the partner approves exactly what gets changed.
 function applyAction(s, p, minutes, now) {
   const c = s.config;
@@ -275,6 +296,7 @@ function applyAction(s, p, minutes, now) {
       return `Always allowing ${entry}.`;
     }
     case 'REPAIR':
+      if (p.site !== repairSite(p.payload.pubKey)) throw new Error('This request does not match the new pairing code.');
       c.pubKey = p.payload.pubKey;
       return 'Partner re-paired.';
     default:
@@ -303,15 +325,18 @@ function cleanSite(e) {
   return out;
 }
 
+const LIST_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+
 function cleanList(l) {
   if (!l || typeof l !== 'object') return null;
   const out = {
-    id: typeof l.id === 'string' && l.id ? l.id : newListId(),
+    id: typeof l.id === 'string' && LIST_ID_RE.test(l.id) ? l.id : newListId(), // no '|': ids are joined into usage keys
     name: String(l.name ?? '').trim().slice(0, 100),
-    sites: (Array.isArray(l.sites) ? l.sites : []).map(cleanSite).filter(Boolean),
+    sites: (Array.isArray(l.sites) ? l.sites : []).slice(0, 500).map(cleanSite).filter(Boolean),
   };
   if (typeof l.message === 'string' && l.message.trim()) out.message = l.message.trim().slice(0, 500);
-  if (Array.isArray(l.schedule) && l.schedule.length) out.schedule = l.schedule;
+  const schedule = cleanSchedule(l.schedule);
+  if (schedule.length) out.schedule = schedule;
   return out;
 }
 
@@ -324,7 +349,7 @@ function cleanConfig(input, prev) {
     blockIncognito: c.blockIncognito !== false,
     showTimer: c.showTimer !== false, // cosmetic, so it can be changed freely even when locked
     allowlist: [...new Set((Array.isArray(c.allowlist) ? c.allowlist : []).map(normalizeAllowEntry).filter(Boolean))].slice(0, 200),
-    lists: (Array.isArray(c.lists) ? c.lists : []).map(cleanList).filter(Boolean),
+    lists: (Array.isArray(c.lists) ? c.lists : []).slice(0, 100).map(cleanList).filter(Boolean),
     pubKey: isPublicKey(c.pubKey) ? c.pubKey : null,
     companionUrl: typeof c.companionUrl === 'string' ? c.companionUrl.trim() : '',
   };
@@ -406,8 +431,10 @@ async function createRequest(m) {
   if (!isPublicKey(c.pubKey)) return fail('No partner is paired yet.');
   if (!hostFromUrl(c.companionUrl)) return fail('The companion URL is missing or invalid.');
   if (!ACTIONS.includes(m.action)) return fail('Unknown action.');
-  const site = String(m.site || '').trim().slice(0, 200);
+  let site = String(m.site || '').trim().slice(0, 200);
   if (!site) return fail('Missing target.');
+  // The signed site string names the new key, so the partner approves exactly that pairing code.
+  if (m.action === 'REPAIR') site = repairSite(m.payload?.pubKey);
   const asked = Math.round(Number(m.minutes));
   const minutes = m.action === 'EXTEND' ? (asked >= 1 ? Math.min(asked, 1440) : 10) : 0;
   const now = Date.now();
@@ -452,8 +479,17 @@ async function timerInfo(tab) {
   return Number.isFinite(remaining) ? { ok: true, timer: { kind: 'budget', remainingMs: Math.max(0, remaining) } } : none;
 }
 
+// Content scripts run inside web pages, so they may only ask for what they draw. Everything else (settings,
+// requests, state) is for the extension's own pages.
+const CONTENT_MESSAGES = new Set(['timerInfo']);
+const fromContentScript = (sender) => !!sender.tab && !!sender.url && !sender.url.startsWith(chrome.runtime.getURL(''));
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
+  if (fromContentScript(sender) && !CONTENT_MESSAGES.has(msg?.type)) {
+    sendResponse(fail('Not allowed from a web page.'));
+    return false;
+  }
   handleMessage(msg || {}, sender).then(sendResponse, (e) => sendResponse(fail(String(e?.message || e))));
   return true; // async reply
 });
