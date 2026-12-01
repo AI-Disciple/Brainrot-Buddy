@@ -70,7 +70,12 @@
     syncTimer = 0;
     if (document.visibilityState === 'visible') syncTimer = setInterval(sync, SYNC_MS);
   }
-  document.addEventListener('visibilitychange', () => { schedule(); sync(); });
+  document.addEventListener('visibilitychange', () => {
+    // A hidden tab has nothing to redraw; sync() on return restarts the 1 s render interval.
+    if (document.visibilityState !== 'visible') { clearInterval(renderTimer); renderTimer = 0; }
+    schedule();
+    sync();
+  });
   window.addEventListener('focus', sync);
   document.addEventListener('fullscreenchange', render);
   // The background writes usage/grants/config whenever the timed state may have changed.

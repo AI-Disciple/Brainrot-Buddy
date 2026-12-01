@@ -67,6 +67,7 @@ const clone = (x) => JSON.parse(JSON.stringify(x));
 function el(tag, props, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props || {})) {
+    if (key === 'spellcheck') { node.spellcheck = !!value; continue; } // false is meaningful here
     if (value === undefined || value === null || value === false) continue;
     if (key === 'class') node.className = value;
     else if (key === 'text') node.textContent = value;
@@ -541,8 +542,14 @@ async function init() {
   renderAll();
 }
 
-window.addEventListener('pagehide', () => {
+// pagehide alone is too late for the async message to finish; hidden is the last reliable moment.
+function flushPendingSave() {
   if (saveTimer) saveNow();
+}
+window.addEventListener('pagehide', flushPendingSave);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushPendingSave();
+  else scheduleRefresh();
 });
 
 async function lockIn() {
@@ -694,13 +701,13 @@ function renderDraft() {
         'Partner',
         el('p', {
           class: 'partner-note',
-          text: 'Approvals need a small web page your partner opens, called the companion page. This extension has no built-in address and never contacts any website by itself. You enter the address below. You can use the hosted copy from the guide, or host your own free copy from the open-source code. Everything you ask for travels only as a link you send to your partner yourself.',
+          text: 'Approvals need a small web page your partner opens, called the companion page. This extension has no built-in address and never contacts the companion page by itself. The only other request it makes is a YouTube lookup of who uploaded a video, and only if you allowlist a channel. You enter the address below. You can use the hosted copy from the guide, or host your own free copy from the open-source code. Everything you ask for travels only as a link you send to your partner yourself.',
         }),
         el('p', { class: 'partner-note' }, guideLink('Open the setup guide')),
         el(
           'ol',
           { class: 'steps' },
-          el('li', { text: 'Your partner opens their companion page, goes to setup, and chooses a PIN (6+ digits).' }),
+          el('li', { text: 'Your partner opens their companion page, goes to setup, and chooses a PIN (10+ characters) or uses the passphrase the page suggests.' }),
           el('li', { text: 'They keep the PIN to themselves. You must never learn it.' }),
           el('li', { text: 'They text you a pairing code. Paste it below, along with the companion page link.' }),
         ),
@@ -1093,14 +1100,36 @@ function exportOptionsFile() {
 
 // ---------- locked mode ----------
 
+// Event-driven: the background writes storage whenever usage, grants, config or the pending request change.
+// REFRESH_MS is only a fallback and only runs while this tab is visible, so a background tab never wakes the worker.
+let refreshing = false;
+function scheduleRefresh() {
+  if (!refreshing || document.visibilityState !== 'visible') return;
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(async () => {
+    refreshTimer = null;
+    await tick();
+    scheduleRefresh();
+  }, REFRESH_MS);
+}
+
 function startRefresh() {
-  if (!refreshTimer) refreshTimer = setInterval(tick, REFRESH_MS);
+  refreshing = true;
+  if (!refreshTimer) scheduleRefresh();
 }
 
 function stopRefresh() {
-  clearInterval(refreshTimer);
+  refreshing = false;
+  clearTimeout(refreshTimer);
   refreshTimer = null;
 }
+
+let storageTick = 0;
+chrome.storage.onChanged.addListener((_, area) => {
+  if (area !== 'local' || !refreshing || document.visibilityState !== 'visible') return;
+  clearTimeout(storageTick);
+  storageTick = setTimeout(tick, 250);
+});
 
 function sigOf() {
   const p = state && state.pending;
