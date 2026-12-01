@@ -1105,8 +1105,11 @@ function stopRefresh() {
 }
 
 let storageTick = 0;
-chrome.storage.onChanged.addListener((_, area) => {
+// Only keys this page shows; 'tracking' and 'delayState' change on every background tick.
+const SHOWN_KEYS = ['config', 'usage', 'pending', 'grants'];
+chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !refreshing || document.visibilityState !== 'visible') return;
+  if (!SHOWN_KEYS.some((k) => k in changes)) return;
   clearTimeout(storageTick);
   storageTick = setTimeout(tick, 250);
 });

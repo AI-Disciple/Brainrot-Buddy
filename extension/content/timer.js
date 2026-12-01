@@ -58,7 +58,24 @@
     return config?.phase === 'locked' && config.showTimer !== false;
   }
 
+  // A tab switch fires focus and visibilitychange together, and storage writes come in bursts: calls that arrive
+  // while a sync runs collapse into one follow-up run instead of each reading storage and messaging the worker.
+  let running = false;
+  let again = false;
   async function sync() {
+    if (running) { again = true; return; }
+    running = true;
+    try {
+      do {
+        again = false;
+        await syncOnce();
+      } while (again);
+    } finally {
+      running = false;
+    }
+  }
+
+  async function syncOnce() {
     if (document.visibilityState !== 'visible') return;
     try {
       if (!(await timerWanted())) {

@@ -119,8 +119,9 @@ async function init() {
   setInterval(poll, 30000);
   document.addEventListener('visibilitychange', poll);
   let pollSoon = 0;
-  chrome.storage.onChanged.addListener((_, area) => {
-    if (area !== 'local') return;
+  // Only keys that can lift the block; the running interval ('tracking') changes on every tick.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !['config', 'usage', 'grants'].some((k) => k in changes)) return;
     clearTimeout(pollSoon);
     pollSoon = setTimeout(poll, 300);
   });

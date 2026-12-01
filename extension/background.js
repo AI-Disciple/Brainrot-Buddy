@@ -100,7 +100,8 @@ async function enforceNavigation(d, blockOnly = false) {
   if (d.frameId !== 0) return;
   const s = await read();
   if (s.config.phase !== 'locked') return;
-  if (skipTab(s.config, await chrome.tabs.get(d.tabId).catch(() => null))) return;
+  // Only look the tab up when private tabs can be skipped at all (saves a tabs.get on every navigation).
+  if (!s.config.blockIncognito && skipTab(s.config, await chrome.tabs.get(d.tabId).catch(() => null))) return;
   const { action } = await decide(s, d.url);
   if (action === 'block') chrome.tabs.update(d.tabId, { url: pageUrl('blocked.html', d.url) }).catch(() => {});
   if (action === 'delay' && !blockOnly) chrome.tabs.update(d.tabId, { url: pageUrl('delay.html', d.url) }).catch(() => {});
