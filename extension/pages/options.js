@@ -451,15 +451,17 @@ function timerToggleSection() {
 // Chrome only shows private tabs to the extension if the user turned on "Allow in Incognito" themselves.
 function incognitoAccessHint() {
   const node = el('p', { class: 'hint' });
-  chrome.extension.isAllowedIncognitoAccess().then((allowed) => {
-    if (allowed) {
-      setHint(node, 'ok', 'Chrome allows Brainrot Buddy in private windows.');
-    } else {
-      setHint(node, 'bad', 'Chrome has not allowed Brainrot Buddy in private windows yet, so private tabs are NOT blocked. Open chrome://extensions, click Details on Brainrot Buddy and turn on "Allow in Incognito".');
+  (async () => {
+    try {
+      if (await chrome.extension.isAllowedIncognitoAccess()) {
+        setHint(node, 'ok', 'Chrome allows Brainrot Buddy in private windows.');
+      } else {
+        setHint(node, 'bad', 'Chrome has not allowed Brainrot Buddy in private windows yet, so private tabs are NOT blocked. Open chrome://extensions, click Details on Brainrot Buddy and turn on "Allow in Incognito".');
+      }
+    } catch {
+      // Not available: leave the hint empty.
     }
-  }, () => {
-    // Not available: leave the hint empty.
-  });
+  })();
   return node;
 }
 

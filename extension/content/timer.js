@@ -52,14 +52,31 @@
     label.classList.toggle('low', left < 60000);
   }
 
+  // Reading the stored config here keeps pages quiet (no message, no worker wake-up) unless a timer can be shown.
+  async function timerWanted() {
+    const { config } = await chrome.storage.local.get('config');
+    return config?.phase === 'locked' && config.showTimer !== false;
+  }
+
   async function sync() {
     if (document.visibilityState !== 'visible') return;
     try {
+      if (!(await timerWanted())) {
+        endsAt = 0;
+        return render();
+      }
       const res = await chrome.runtime.sendMessage({ type: 'timerInfo' });
       const t = res && res.ok ? res.timer : null;
       endsAt = t ? Date.now() + t.remainingMs : 0;
     } catch {
-      endsAt = 0; // extension was reloaded or removed
+      endsAt = 0;
+      // After a reload or removal chrome.runtime.id is gone: this orphaned script has nothing left to do.
+      if (!chrome.runtime?.id) {
+        clearInterval(syncTimer);
+        syncTimer = 0;
+        hide();
+        return;
+      }
     }
     render();
   }

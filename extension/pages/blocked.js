@@ -115,9 +115,15 @@ async function init() {
   if (res.decision.action === 'allow') return go();
   renderBlock(res.decision);
   renderPartner(res);
-  setInterval(poll, 5000);
+  // Storage changes are the main signal; the interval is only a fallback (a grant can also simply expire).
+  setInterval(poll, 30000);
   document.addEventListener('visibilitychange', poll);
-  chrome.storage.onChanged.addListener((_, area) => { if (area === 'local') poll(); });
+  let pollSoon = 0;
+  chrome.storage.onChanged.addListener((_, area) => {
+    if (area !== 'local') return;
+    clearTimeout(pollSoon);
+    pollSoon = setTimeout(poll, 300);
+  });
 }
 
 init();
