@@ -192,13 +192,18 @@ export function isAllowlisted(allowlist, url, channel = null) {
   } catch {
     return false;
   }
-  const key = bareHost(u.hostname) + u.pathname.replace(/\/+$/, '');
+  const host = bareHost(u.hostname);
+  const path = u.pathname.replace(/\/+$/, '').toLowerCase();
   return allowlist.some((entry) => {
     if (isChannelEntry(entry)) return !!urlChannel && urlChannel === entry.toLowerCase();
     const want = parseYouTube(`https://${entry}`);
     if (want?.videoId) return yt?.videoId === want.videoId;
-    const e = entry.toLowerCase();
-    return key.toLowerCase() === e || key.toLowerCase().startsWith(e + '/');
+    // Same host rule as the lists: the entry's host also covers its subdomains. A path must match whole segments.
+    const slash = entry.indexOf('/');
+    const entryHost = (slash === -1 ? entry : entry.slice(0, slash)).toLowerCase();
+    const entryPath = slash === -1 ? '' : entry.slice(slash).replace(/\/+$/, '').toLowerCase();
+    if (host !== entryHost && !host.endsWith('.' + entryHost)) return false;
+    return !entryPath || path === entryPath || path.startsWith(entryPath + '/');
   });
 }
 
@@ -231,7 +236,9 @@ export function evaluateUrl({ config, usage, delayState = {}, grants = [], url, 
   for (const { list, entry, key } of matches) {
     const base = { ...allow, site: entry.site, listName: list.name, message: list.message ?? null };
     const budget = entry.dailyBudgetMinutes;
-    if (!budget) return { ...base, action: 'block', reason: 'schedule' };
+    // No budget means blocked while the list is active, unless the entry has a timer: then it is only delayed.
+    if (!budget && !(entry.delaySeconds > 0)) return { ...base, action: 'block', reason: 'schedule' };
+    if (!budget) continue;
     const used = minutes[key] || 0;
     if (used >= budget) return { ...base, action: 'block', reason: 'budget', budgetMinutes: budget, usedMinutes: used };
   }
