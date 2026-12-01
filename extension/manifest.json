@@ -2,9 +2,10 @@
   "manifest_version": 3,
   "name": "Brainrot Buddy",
   "version": "0.1.0",
+  "minimum_chrome_version": "137",
   "description": "Website blocker: extra time needs a signed approval from a partner you choose. All data stays on your device.",
   "permissions": ["storage", "alarms", "tabs", "webNavigation"],
-  "host_permissions": ["<all_urls>"],
+  "host_permissions": ["https://www.youtube.com/*"],
   "background": {
     "service_worker": "background.js",
     "type": "module"
@@ -14,6 +15,7 @@
     {
       "matches": ["http://*/*", "https://*/*"],
       "js": ["content/timer.js"],
+      "all_frames": false,
       "run_at": "document_idle"
     }
   ],
@@ -23,7 +25,7 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "options_page": "pages/options.html",
+  "options_ui": { "page": "pages/options.html", "open_in_tab": true },
   "action": {
     "default_title": "Brainrot Buddy",
     "default_icon": {

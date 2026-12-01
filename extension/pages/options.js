@@ -196,18 +196,12 @@ function setHint(node, kind, text) {
   node.textContent = text;
 }
 
-function send(message) {
-  return new Promise((resolve) => {
-    try {
-      chrome.runtime.sendMessage(message, (response) => {
-        const err = chrome.runtime.lastError;
-        if (err) resolve({ ok: false, error: err.message });
-        else resolve(response || { ok: false, error: 'No response from the extension.' });
-      });
-    } catch (err) {
-      resolve({ ok: false, error: String(err) });
-    }
-  });
+async function send(message) {
+  try {
+    return (await chrome.runtime.sendMessage(message)) || { ok: false, error: 'No response from the extension.' };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
+  }
 }
 
 function errText(res) {
@@ -458,17 +452,15 @@ function timerToggleSection() {
 // Chrome only shows private tabs to the extension if the user turned on "Allow in Incognito" themselves.
 function incognitoAccessHint() {
   const node = el('p', { class: 'hint' });
-  try {
-    chrome.extension.isAllowedIncognitoAccess((allowed) => {
-      if (allowed) {
-        setHint(node, 'ok', 'Chrome allows Brainrot Buddy in private windows.');
-      } else {
-        setHint(node, 'bad', 'Chrome has not allowed Brainrot Buddy in private windows yet, so private tabs are NOT blocked. Open chrome://extensions, click Details on Brainrot Buddy and turn on "Allow in Incognito".');
-      }
-    });
-  } catch {
+  chrome.extension.isAllowedIncognitoAccess().then((allowed) => {
+    if (allowed) {
+      setHint(node, 'ok', 'Chrome allows Brainrot Buddy in private windows.');
+    } else {
+      setHint(node, 'bad', 'Chrome has not allowed Brainrot Buddy in private windows yet, so private tabs are NOT blocked. Open chrome://extensions, click Details on Brainrot Buddy and turn on "Allow in Incognito".');
+    }
+  }, () => {
     // Not available: leave the hint empty.
-  }
+  });
   return node;
 }
 
@@ -1361,14 +1353,13 @@ function lockedSitesTable(list) {
 }
 
 // In-place edit of a budget or timer. Stricter values save at once; looser ones are refused by the background.
-function commitSite(site, field, raw) {
+async function commitSite(site, field, raw) {
   const max = field === 'dailyBudgetMinutes' ? 1440 : 3600;
   const next = posInt(raw, max);
   if (posInt(site[field], max) === next) return;
   site[field] = next || undefined;
-  saveNow().then((res) => {
-    if (res.ok) refreshUsage();
-  });
+  const res = await saveNow();
+  if (res.ok) refreshUsage();
 }
 
 function addSiteForm(list) {
