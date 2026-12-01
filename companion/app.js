@@ -139,12 +139,12 @@ function renderSetup() {
       pin,
       h('p', {
         class: 'hint',
-        text: 'At least 6 digits (longer is safer). Only you may know it, never the person you are helping. You will type it every time you approve something.',
+        text: 'At least 10 characters (longer is safer, and letters help). Only you may know it, never the person you are helping. You will type it every time you approve something.',
       }),
     ),
     h('div', {}, h('label', { for: 'pin2', text: 'Repeat your PIN' }), again),
     h('button', { type: 'submit', class: 'primary block', text: 'Show pairing code' }),
-    h('p', { class: 'hint', text: 'Already set a PIN before? Enter it twice to see the same pairing code again.' }),
+    h('p', { class: 'hint', text: 'Paired before with a shorter PIN? It still works when you approve requests.' }),
   );
 
   const generate = h('button', {

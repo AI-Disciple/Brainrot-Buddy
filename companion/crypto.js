@@ -20,7 +20,11 @@ export const b64u = {
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const PBKDF2_SALT = 'brainrot-buddy-v2';
 const PBKDF2_ITERATIONS = 1000000; // slows down guessing a short PIN against the public key
-export const PIN_MIN = 6;
+// The pairing code is the public key, so whoever holds it can try PINs offline. Even at 1M PBKDF2 iterations a
+// 6-digit PIN falls to a GPU in minutes; 10 characters is the least that is not worth trying.
+export const PIN_MIN = 10;
+// Partners who paired with a shorter PIN before PIN_MIN was raised must still be able to approve.
+const LEGACY_PIN_MIN = 6;
 export const PIN_MAX = 64;
 const PKCS8_ED25519_PREFIX = new Uint8Array([
   0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
@@ -64,8 +68,8 @@ export async function supportsEd25519() {
 /** Derive the partner's Ed25519 keypair from their PIN/passphrase. Returns { privateKey, publicKey } (publicKey = base64url raw, 43 chars). */
 export async function deriveKeyPair(passphrase) {
   const normalized = normalizePassphrase(passphrase);
-  const problem = pinProblem(passphrase);
-  if (problem) throw new Error(problem);
+  if (normalized.length < LEGACY_PIN_MIN) throw new Error(`Use at least ${LEGACY_PIN_MIN} characters.`);
+  if (normalized.length > PIN_MAX) throw new Error(pinProblem(passphrase));
   const material = await crypto.subtle.importKey('raw', enc.encode(normalized), 'PBKDF2', false, ['deriveBits']);
   const seed = new Uint8Array(
     await crypto.subtle.deriveBits(

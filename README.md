@@ -16,7 +16,7 @@ Hosted setup guide and privacy policy: https://brainrot-buddy.netlify.app/guide 
 | `companion/` | Static web page (HTML, CSS, JS) your partner opens to pair and approve. | None after load. Its Content-Security-Policy has `connect-src 'none'`. |
 | You and your partner | Send each other two links in any chat. | Whatever chat you use. |
 
-1. **Pairing (once).** The partner opens the companion page at `/#setup` and chooses a PIN (6+ characters). The page derives an Ed25519 key pair from it (PBKDF2-SHA256, 1,000,000 iterations, WebCrypto) and shows the **public key** as a pairing code. The partner sends it to you and you paste it into the extension. The extension stores only the public key.
+1. **Pairing (once).** The partner opens the companion page at `/#setup` and chooses a PIN (10+ characters) or a generated passphrase. The page derives an Ed25519 key pair from it (PBKDF2-SHA256, 1,000,000 iterations, WebCrypto) and shows the **public key** as a pairing code. The partner sends it to you and you paste it into the extension. The extension stores only the public key.
 2. **Lock in.** From then on, changes that weaken blocking (removing a site or list, raising a budget, turning off adult blocking, changing the partner) need a signed approval. Making blocking stricter stays free.
 3. **Request.** On a blocked page, "Request time" creates a request (id, action, site, minutes, note) and copies a link `https://<companion>/#r=…` to the clipboard.
 4. **Approval.** The partner opens the link, sees the site and note, types the PIN and approves. The page signs the request and shows `https://<companion>/#a=<id>.<minutes>.<signature>`.
