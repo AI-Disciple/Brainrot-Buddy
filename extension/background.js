@@ -217,7 +217,9 @@ chrome.webNavigation.onCommitted.addListener((d) => {
   syncAndEnforce();
 }, { url: [{ schemes: ['http', 'https', 'chrome-extension'] }] });
 chrome.webNavigation.onReferenceFragmentUpdated.addListener((d) => {
-  if (d.frameId === 0) checkApproval(d.tabId, d.url);
+  if (d.frameId !== 0) return;
+  checkApproval(d.tabId, d.url);
+  enforceNavigation(d, true); // e.g. Google's inline video player opens through the URL fragment
 });
 
 // ---------- approval redemption ----------

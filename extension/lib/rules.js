@@ -100,7 +100,11 @@ export function searchVideoHost(url) {
   const is = (domain) => host === domain || host.endsWith('.' + domain);
   let hit = false;
   if (/^(www\.)?google\.[a-z.]{2,6}$/.test(host)) {
-    hit = path.startsWith('/search') && (q.get('tbm') === 'vid' || q.get('udm') === '7');
+    // Videos tab (udm=7, udm=vids, tbm=vid), short videos (udm=39), and the inline player that Google opens from
+    // any result page via the URL fragment (#fpstate=ive&vld=...).
+    const udm = q.get('udm');
+    hit = (path.startsWith('/search') && (q.get('tbm') === 'vid' || ['7', '39', 'vids'].includes(udm)))
+      || /(^|[#&])(fpstate=ive|vld=)/.test(u.hash);
   } else if (is('bing.com')) {
     hit = path.startsWith('/videos');
   } else if (is('duckduckgo.com')) {
