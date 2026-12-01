@@ -33,7 +33,7 @@ function withLock(fn) {
 
 async function read(now = Date.now()) {
   const r = await chrome.storage.local.get(KEYS);
-  return {
+  const state = {
     config: { ...defaultConfig(), ...r.config },
     usage: normalizeUsage(r.usage || { date: todayString(new Date(now)), minutes: {} }, now),
     delayState: r.delayState || {},
@@ -41,12 +41,18 @@ async function read(now = Date.now()) {
     pending: r.pending && r.pending.expiresAt > now ? r.pending : null,
     tracking: r.tracking || null,
   };
+  // Snapshot of what is stored, so write() can skip keys that did not change.
+  Object.defineProperty(state, 'stored', { value: Object.fromEntries(KEYS.map((k) => [k, JSON.stringify(r[k] ?? null)])) });
+  return state;
 }
 
-const write = (s) =>
-  chrome.storage.local.set({
-    config: s.config, usage: s.usage, delayState: s.delayState, grants: s.grants, pending: s.pending, tracking: s.tracking,
-  });
+async function write(s) {
+  const changed = {};
+  for (const k of KEYS) {
+    if (!s.stored || JSON.stringify(s[k] ?? null) !== s.stored[k]) changed[k] = s[k];
+  }
+  if (Object.keys(changed).length) await chrome.storage.local.set(changed);
+}
 
 // Loaded once per worker. A failed load is retried on next use.
 let adultPromise = null;
@@ -63,21 +69,27 @@ function loadAdult() {
 }
 
 // Uploader of a YouTube video as "@handle" or "channel/ID", via YouTube's public oEmbed endpoint (no cookies sent).
-// Cached for the life of the worker. Null when unknown (offline, private video, unusual channel URL).
-const channelCache = new Map();
+// Cached in chrome.storage.session (survives worker restarts, cleared when the browser closes), capped in size.
+// Null when unknown (offline, private video, unusual channel URL).
+const CHANNEL_CACHE_MAX = 200;
 async function channelOf(videoId) {
-  if (channelCache.has(videoId)) return channelCache.get(videoId);
+  const { channelCache = {} } = await chrome.storage.session.get('channelCache');
+  if (videoId in channelCache) return channelCache[videoId];
   let channel = null;
   try {
     const watch = `https://www.youtube.com/watch?v=${videoId}`;
     const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watch)}`, {
       credentials: 'omit', signal: AbortSignal.timeout(4000),
     });
-    if (r.ok) channel = parseYouTube((await r.json()).author_url)?.channel ?? null;
-    channelCache.set(videoId, channel);
+    if (!r.ok) return null;
+    channel = parseYouTube((await r.json()).author_url)?.channel ?? null;
   } catch {
-    // not cached, so the next check retries
+    return null; // not cached, so the next check retries
   }
+  const keys = Object.keys(channelCache);
+  if (keys.length >= CHANNEL_CACHE_MAX) delete channelCache[keys[0]];
+  channelCache[videoId] = channel;
+  await chrome.storage.session.set({ channelCache }).catch(() => {});
   return channel;
 }
 
@@ -148,16 +160,28 @@ async function syncLocked(now) {
   return enforce;
 }
 
+// Tab events arrive in bursts (session restore, closing many tabs). A sync that is already queued but not yet
+// started covers any later request, so those collapse into one.
+let syncQueued = false;
 async function syncAndEnforce() {
+  if (syncQueued) return;
+  syncQueued = true;
   try {
-    const tab = await withLock(() => syncLocked(Date.now()));
-    if (tab) await chrome.tabs.update(tab.id, { url: pageUrl(tab.page, tab.url) });
+    const tab = await withLock(() => {
+      syncQueued = false;
+      return syncLocked(Date.now());
+    });
+    if (tab) await chrome.tabs.update(tab.id, { url: pageUrl(tab.page, tab.url) }).catch(() => {});
   } catch (e) {
+    syncQueued = false;
     console.error('Brainrot Buddy: sync failed', e);
   }
 }
 
-chrome.alarms.get('tick').then((a) => a || chrome.alarms.create('tick', { periodInMinutes: 0.5 }));
+async function ensureAlarm() {
+  if (!(await chrome.alarms.get('tick'))) await chrome.alarms.create('tick', { periodInMinutes: 0.5 });
+}
+ensureAlarm();
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'tick') syncAndEnforce(); });
 chrome.tabs.onActivated.addListener(() => syncAndEnforce());
 chrome.tabs.onRemoved.addListener(() => syncAndEnforce());
@@ -231,10 +255,13 @@ function applyAction(s, p, minutes, now) {
       find(p.payload.listId);
       c.lists = c.lists.filter((l) => l.id !== p.payload.listId);
       return 'List removed.';
-    case 'EDIT_LIST':
-      find(p.payload.list.id);
-      c.lists = c.lists.map((l) => (l.id === p.payload.list.id ? p.payload.list : l));
+    case 'EDIT_LIST': {
+      const list = cleanList(p.payload.list);
+      if (!list) throw new Error('That list is not valid.');
+      find(list.id);
+      c.lists = c.lists.map((l) => (l.id === list.id ? list : l));
       return 'List updated.';
+    }
     case 'ADULT_OFF':
       c.adultContentBlocked = false;
       return 'Adult-content block turned off.';
