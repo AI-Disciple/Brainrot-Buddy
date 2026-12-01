@@ -1,5 +1,5 @@
 // Brainrot Buddy service worker. All state lives in chrome.storage.local because the worker is suspended
-// between events. The adult-domain Set is the only module-level cache.
+// between events.
 import {
   evaluateUrl, hostFromUrl, hostMatchesPattern, normalizeUsage, isTightening, todayString,
   parseYouTube, normalizeAllowEntry, isChannelEntry, cleanSchedule,
@@ -13,7 +13,7 @@ const REQUEST_TTL_MS = 60 * MIN;
 const KEYS = ['config', 'usage', 'delayState', 'grants', 'pending', 'tracking'];
 
 const fail = (error) => ({ ok: false, error });
-const defaultConfig = () => ({ phase: 'draft', adultContentBlocked: false, blockIncognito: true, showTimer: true, allowlist: [], lists: [], pubKey: null, companionUrl: '' });
+const defaultConfig = () => ({ phase: 'draft', blockIncognito: true, showTimer: true, allowlist: [], lists: [], pubKey: null, companionUrl: '' });
 // Private tabs are only skipped when the user turned "block in incognito" off.
 const skipTab = (config, tab) => !!tab?.incognito && !config.blockIncognito;
 const pageUrl = (page, u) => chrome.runtime.getURL(`pages/${page}?u=${encodeURIComponent(u)}`);
@@ -54,20 +54,6 @@ async function write(s) {
   if (Object.keys(changed).length) await chrome.storage.local.set(changed);
 }
 
-// Loaded once per worker. A failed load is retried on next use.
-let adultPromise = null;
-function loadAdult() {
-  adultPromise ??= fetch(chrome.runtime.getURL('data/adult-domains.json'))
-    .then((r) => r.json())
-    .then((list) => new Set(list.map((d) => String(d).toLowerCase())))
-    .catch((e) => {
-      console.error('Brainrot Buddy: adult list failed to load', e);
-      adultPromise = null;
-      return new Set();
-    });
-  return adultPromise;
-}
-
 // Uploader of a YouTube video as "@handle" or "channel/ID", via YouTube's public oEmbed endpoint (no cookies sent).
 // Cached in chrome.storage.session (survives worker restarts, cleared when the browser closes), capped in size.
 // Null when unknown (offline, private video, unusual channel URL).
@@ -103,7 +89,6 @@ async function decide(s, url, now = Date.now()) {
   const videoChannel = yt?.videoId ? await channelOf(yt.videoId) : null;
   return evaluateUrl({
     config: s.config, usage: s.usage, delayState: s.delayState, grants: s.grants, url, now, videoChannel,
-    adultSet: s.config.adultContentBlocked ? await loadAdult() : null,
     companionHost: hostFromUrl(s.config.companionUrl),
   });
 }
@@ -283,9 +268,6 @@ function applyAction(s, p, minutes, now) {
       c.lists = c.lists.map((l) => (l.id === list.id ? list : l));
       return 'List updated.';
     }
-    case 'ADULT_OFF':
-      c.adultContentBlocked = false;
-      return 'Adult-content block turned off.';
     case 'INCOGNITO_OFF':
       c.blockIncognito = false;
       return 'Blocking in incognito turned off.';
@@ -345,7 +327,6 @@ function cleanConfig(input, prev) {
   const c = input || {};
   return {
     phase: prev.phase,
-    adultContentBlocked: c.adultContentBlocked === true,
     blockIncognito: c.blockIncognito !== false,
     showTimer: c.showTimer !== false, // cosmetic, so it can be changed freely even when locked
     allowlist: [...new Set((Array.isArray(c.allowlist) ? c.allowlist : []).map(normalizeAllowEntry).filter(Boolean))].slice(0, 200),
@@ -359,7 +340,6 @@ function cleanConfig(input, prev) {
 // so letting it change would open a bypass.
 function lockedChangeBlocked(o, n) {
   if (n.pubKey !== o.pubKey || n.companionUrl !== o.companionUrl) return true;
-  if (o.adultContentBlocked && !n.adultContentBlocked) return true;
   if (o.blockIncognito && !n.blockIncognito) return true;
   if (n.allowlist.some((e) => !o.allowlist.includes(e))) return true; // adding is loosening, removing is free
   return o.lists.some((ol) => {
@@ -383,7 +363,7 @@ async function lockIn() {
   if (c.phase !== 'draft') return fail('Already locked.');
   if (!isPublicKey(c.pubKey)) return fail('Paste the pairing code from your partner first.');
   if (!hostFromUrl(c.companionUrl)) return fail('The companion URL is missing or invalid.');
-  if (!c.lists.length && !c.adultContentBlocked) return fail('Add a list or turn on the adult-content block first.');
+  if (!c.lists.length) return fail('Add a list first.');
   c.phase = 'locked';
   await write(s);
   return { ok: true };
@@ -403,10 +383,6 @@ function checkPayload(action, p, c) {
     const list = cleanList(data.list);
     if (!list || !has(list.id)) throw new Error('That list no longer exists.');
     return { list };
-  }
-  if (action === 'ADULT_OFF') {
-    if (!c.adultContentBlocked) throw new Error('The adult-content list is already off.');
-    return {};
   }
   if (action === 'INCOGNITO_OFF') {
     if (!c.blockIncognito) throw new Error('Blocking in incognito is already off.');

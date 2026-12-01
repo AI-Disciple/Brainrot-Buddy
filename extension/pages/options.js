@@ -7,7 +7,7 @@ import { isPublicKey } from '../shared/protocol.js';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const CHECK_LABELS = [
-  'At least one list, or adult blocking on',
+  'At least one list',
   'Companion page link entered',
   'Pairing code from your partner entered',
 ];
@@ -21,7 +21,7 @@ const GUIDE_URL = 'https://brainrot-buddy.netlify.app/guide';
 const LOCK_WARNING = [
   'Lock in Brainrot Buddy?',
   '',
-  "After locking, most changes need your partner's approval: removing a site or list, raising a budget, lowering a timer, changing a schedule, turning off adult blocking, or changing the partner.",
+  "After locking, most changes need your partner's approval: removing a site or list, raising a budget, lowering a timer, changing a schedule, or changing the partner.",
   '',
   'Adding lists and sites stays free.',
 ].join('\n');
@@ -217,7 +217,6 @@ function errText(res) {
 function fromState(cfg = {}) {
   return {
     phase: cfg.phase === 'locked' ? 'locked' : 'draft',
-    adultContentBlocked: !!cfg.adultContentBlocked,
     blockIncognito: cfg.blockIncognito !== false,
     showTimer: cfg.showTimer !== false,
     allowlist: Array.isArray(cfg.allowlist) ? cfg.allowlist.filter((e) => typeof e === 'string') : [],
@@ -292,7 +291,6 @@ function cleanList(list) {
 function cleanConfig(c) {
   return {
     phase: c.phase,
-    adultContentBlocked: !!c.adultContentBlocked,
     blockIncognito: c.blockIncognito !== false,
     showTimer: c.showTimer !== false,
     allowlist: [...new Set((c.allowlist || []).map(normalizeAllowEntry).filter(Boolean))],
@@ -420,7 +418,7 @@ function allowlistSection() {
     'Always allowed',
     el('p', {
       class: 'hint',
-      text: 'These are never blocked, even when the time on a site is used up or its list is active. Add a YouTube channel (@name) or a link. A video link allows that one video; a page link also allows everything under it. Adult blocking still applies.',
+      text: 'These are never blocked, even when the time on a site is used up or its list is active. Add a YouTube channel (@name) or a link. A video link allows that one video; a page link also allows everything under it.',
     }),
     el('p', {
       class: 'hint',
@@ -593,14 +591,6 @@ function renderDraft() {
   stopRefresh();
   draftEls = {};
   draftEls.lists = el('div', { class: 'lists' });
-  draftEls.adult = el('input', {
-    type: 'checkbox',
-    checked: working.adultContentBlocked,
-    onchange: () => {
-      working.adultContentBlocked = draftEls.adult.checked;
-      draftChanged();
-    },
-  });
   draftEls.incognito = el('input', {
     type: 'checkbox',
     checked: working.blockIncognito,
@@ -680,14 +670,6 @@ function renderDraft() {
       ),
     ],
     protection: [
-      section(
-        'Adult sites',
-        el('label', { class: 'check' }, draftEls.adult, el('span', { text: 'Block adult sites' })),
-        el('p', {
-          class: 'hint',
-          text: 'Uses a bundled domain list. Always on while enabled, but new or obscure sites can slip through.',
-        }),
-      ),
       section(
         'Private windows',
         el('label', { class: 'check' }, draftEls.incognito, el('span', { text: 'Also block in incognito (private) windows' })),
@@ -1011,9 +993,9 @@ function refreshSummary() {
   if (!draftEls.summaryText) return;
   const lists = working.lists.length;
   const sites = working.lists.reduce((n, l) => n + l.sites.filter((s) => normalizeSite(s.site)).length, 0);
-  draftEls.summaryText.textContent = `${lists} list${lists === 1 ? '' : 's'}, ${sites} site${sites === 1 ? '' : 's'}. Adult sites: ${working.adultContentBlocked ? 'blocked' : 'not blocked'}.`;
+  draftEls.summaryText.textContent = `${lists} list${lists === 1 ? '' : 's'}, ${sites} site${sites === 1 ? '' : 's'}.`;
   const results = [
-    lists > 0 || working.adultContentBlocked,
+    lists > 0,
     companionUrlOk(working.companionUrl),
     isPublicKey(working.pubKey),
   ];
@@ -1076,10 +1058,6 @@ async function importFile(event) {
 
   const lists = result.lists || [];
   working.lists.push(...lists);
-  if (typeof result.adultContentBlocked === 'boolean') {
-    working.adultContentBlocked = result.adultContentBlocked;
-    draftEls.adult.checked = result.adultContentBlocked;
-  }
   renderLists();
   draftChanged();
   showIoMessages({
@@ -1171,7 +1149,6 @@ function renderLocked() {
   const panels = {
     lists: () => [lockedListsSection()],
     protection: () => [
-      section('Adult sites', adultLockedBlock()),
       section('Private windows', incognitoLockedBlock()),
       timerToggleSection(),
     ],
@@ -1456,32 +1433,6 @@ function addListForm() {
       const list = { id: newId(), name, sites: [] };
       working.lists.push(list);
       activeListId = list.id;
-      const res = await saveNow();
-      if (res.ok) renderLocked();
-    }, 'primary'),
-  );
-}
-
-function adultLockedBlock() {
-  if (working.adultContentBlocked) {
-    return el(
-      'div',
-      null,
-      el('p', { text: 'Adult sites are blocked.' }),
-      button('Turn adult blocking off', () => requestChange({
-        action: 'ADULT_OFF',
-        site: 'adult sites',
-        desc: 'Turn off adult-content blocking',
-        payload: {},
-      }), 'danger'),
-    );
-  }
-  return el(
-    'div',
-    null,
-    el('p', { text: 'Adult sites are not blocked.' }),
-    button('Turn adult blocking on', async () => {
-      working.adultContentBlocked = true;
       const res = await saveNow();
       if (res.ok) renderLocked();
     }, 'primary'),

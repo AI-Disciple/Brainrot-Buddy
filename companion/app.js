@@ -10,7 +10,6 @@ const DEFAULT_WHAT = {
   REMOVE_SITE: 'Asks to remove a site from a list.',
   REMOVE_LIST: 'Asks to remove a whole list.',
   EDIT_LIST: 'Asks to loosen a list.',
-  ADULT_OFF: 'Asks to turn off the adult-content block.',
   INCOGNITO_OFF: 'Asks to turn off blocking in incognito windows.',
   REPAIR: 'Asks to replace the pairing code.',
   ALLOW_ADD: 'Asks to always allow a channel or link.',

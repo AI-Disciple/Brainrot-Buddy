@@ -74,19 +74,16 @@ function checkList(raw, where, errors) {
   return out;
 }
 
-/** Native options file => { ok:true, adultContentBlocked, lists (with fresh ids) } or { ok:false, errors }. */
+/** Native options file => { ok:true, lists (with fresh ids) } or { ok:false, errors }. */
 export function validateOptions(obj) {
   if (!isObj(obj)) return { ok: false, errors: ['The file is not a JSON object'] };
   const errors = [];
   if (obj.format !== FORMAT) errors.push(`format must be "${FORMAT}"`);
   if (obj.version !== VERSION) errors.push(`unsupported version ${JSON.stringify(obj.version)}, expected ${VERSION}`);
-  if (obj.adultContentBlocked !== undefined && typeof obj.adultContentBlocked !== 'boolean') {
-    errors.push('adultContentBlocked must be true or false');
-  }
   if (!Array.isArray(obj.lists)) errors.push('lists must be an array');
   const lists = Array.isArray(obj.lists) ? obj.lists.map((l, i) => checkList(l, `lists[${i}]`, errors)) : [];
   if (errors.length) return { ok: false, errors };
-  return { ok: true, adultContentBlocked: obj.adultContentBlocked === true, lists: lists.map((l) => ({ id: newId(), ...l })) };
+  return { ok: true, lists: lists.map((l) => ({ id: newId(), ...l })) };
 }
 
 // ---------- LeechBlock NG import ----------
@@ -189,7 +186,7 @@ export function importAny(obj) {
   if (isObj(obj) && obj.format === FORMAT) {
     const r = validateOptions(obj);
     return r.ok
-      ? { ok: true, kind: 'native', lists: r.lists, adultContentBlocked: r.adultContentBlocked, warnings: [] }
+      ? { ok: true, kind: 'native', lists: r.lists, warnings: [] }
       : { ok: false, kind: 'native', lists: [], warnings: [], errors: r.errors };
   }
   if (isObj(obj) && 'numSets' in obj) {
@@ -224,7 +221,6 @@ export function exportOptions(config) {
   return {
     format: FORMAT,
     version: VERSION,
-    adultContentBlocked: config.adultContentBlocked === true,
     lists: (config.lists ?? []).map(toFileList),
   };
 }

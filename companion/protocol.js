@@ -3,7 +3,7 @@
 
 import { b64u } from './crypto.js';
 
-export const ACTIONS = ['EXTEND', 'REMOVE_SITE', 'REMOVE_LIST', 'EDIT_LIST', 'ADULT_OFF', 'INCOGNITO_OFF', 'REPAIR', 'ALLOW_ADD'];
+export const ACTIONS = ['EXTEND', 'REMOVE_SITE', 'REMOVE_LIST', 'EDIT_LIST', 'INCOGNITO_OFF', 'REPAIR', 'ALLOW_ADD'];
 
 const ID_RE = /^[A-Za-z0-9_-]{11,22}$/; // new ids are 11 chars; longer ones from older versions still parse
 const PUB_RE = /^[A-Za-z0-9_-]{43}$/;

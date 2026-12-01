@@ -84,17 +84,6 @@ export function normalizeUsage(usage, now) {
   return usage?.date === today && usage.minutes ? usage : { date: today, minutes: {} };
 }
 
-// Returns the matched domain (host itself or a parent domain) or null.
-export function isAdultHost(host, adultSet) {
-  if (!host || !adultSet) return null;
-  const parts = String(host).toLowerCase().split('.');
-  for (let i = 0; i < parts.length; i++) {
-    const domain = parts.slice(i).join('.');
-    if (adultSet.has(domain)) return domain;
-  }
-  return null;
-}
-
 // Video tabs of search engines, where results play inline instead of sending you to the video's own site.
 // Returns the search host (so a grant for it lifts the block) or null. Video embeds on other sites are untouched.
 export function searchVideoHost(url) {
@@ -213,7 +202,7 @@ export function isAllowlisted(allowlist, url, channel = null) {
   });
 }
 
-export function evaluateUrl({ config, usage, delayState = {}, grants = [], url, now, adultSet = null, companionHost = null, videoChannel = null }) {
+export function evaluateUrl({ config, usage, delayState = {}, grants = [], url, now, companionHost = null, videoChannel = null }) {
   const allow = {
     action: 'allow', reason: null, site: null, listName: null, message: null,
     budgetMinutes: null, usedMinutes: null, delaySeconds: 0, trackKeys: [], delayKeys: [],
@@ -222,11 +211,6 @@ export function evaluateUrl({ config, usage, delayState = {}, grants = [], url, 
   if (!host || host === companionHost || config.phase !== 'locked') return allow;
 
   if (grants.some(g => g.expiresAt > now && hostMatchesPattern(host, g.site))) return allow;
-
-  if (config.adultContentBlocked && adultSet) {
-    const site = isAdultHost(host, adultSet);
-    if (site) return { ...allow, action: 'block', reason: 'adult', site };
-  }
 
   const videoHost = searchVideoHost(url);
   if (videoHost) return { ...allow, action: 'block', reason: 'search-video', site: videoHost };
