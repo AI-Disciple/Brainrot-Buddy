@@ -104,6 +104,7 @@ $('link').addEventListener('focus', (e) => e.target.select());
 
 // Only checks whether the block has lifted; the panel state is left alone so typing is not lost.
 async function poll() {
+  if (document.visibilityState !== 'visible') return;
   const res = await send({ type: 'getBlockInfo', url: u });
   if (res.ok && res.decision && res.decision.action === 'allow') go();
 }
@@ -116,6 +117,8 @@ async function init() {
   renderBlock(res.decision);
   renderPartner(res);
   setInterval(poll, 5000);
+  document.addEventListener('visibilitychange', poll);
+  chrome.storage.onChanged.addListener((_, area) => { if (area === 'local') poll(); });
 }
 
 init();

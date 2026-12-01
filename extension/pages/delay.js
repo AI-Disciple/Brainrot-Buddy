@@ -28,7 +28,10 @@ $('back').addEventListener('click', async () => {
   finished = true;
   clearInterval(timer);
   try {
-    await chrome.tabs.update({ url: 'chrome://newtab' });
+    // A fresh tab works in any Chromium browser, unlike a hard-coded chrome:// address.
+    const current = await chrome.tabs.getCurrent();
+    await chrome.tabs.create({});
+    if (current?.id !== undefined) await chrome.tabs.remove(current.id);
   } catch {
     history.back();
   }
@@ -54,12 +57,15 @@ function start(secs) {
     return active;
   };
 
+  let shown = -1;
   const tick = async () => {
     const active = sample();
-    $('count').textContent = fmt(Math.ceil(left / 1000));
-    $('count').classList.toggle('paused', !active);
-    $('fill').style.width = `${Math.min(100, ((total - left) * 100) / total)}%`;
-    $('note').textContent = active ? 'The site opens when the timer ends.' : 'Paused. Come back to this tab to continue.';
+    const secs = Math.ceil(left / 1000);
+    if (secs !== shown || active !== wasShownActive) {
+      shown = secs;
+      wasShownActive = active;
+      render(active, secs);
+    }
     if (left === 0 && !finished) {
       finished = true;
       clearInterval(timer);
@@ -68,12 +74,20 @@ function start(secs) {
     }
   };
 
+  let wasShownActive = null;
+  const render = (active, secs) => {
+    $('count').textContent = fmt(secs);
+    $('count').classList.toggle('paused', !active);
+    $('fill').style.width = `${Math.min(100, ((total - left) * 100) / total)}%`;
+    $('note').textContent = active ? 'The site opens when the timer ends.' : 'Paused. Come back to this tab to continue.';
+  };
+
   // Sampling on these events keeps a quick tab switch from being counted as time on the page.
   document.addEventListener('visibilitychange', sample);
   window.addEventListener('blur', sample);
   window.addEventListener('focus', sample);
 
-  timer = setInterval(tick, 250);
+  timer = setInterval(tick, 250); // sampling stays fine-grained; the DOM is only touched when the display changes
   tick();
 }
 
