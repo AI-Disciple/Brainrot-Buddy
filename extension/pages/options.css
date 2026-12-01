@@ -523,3 +523,6 @@ table.sites td input:focus { border-color: var(--border); }
   * { transition-duration: 0.01ms !important; }
   button:active { transform: none; }
 }
+
+.allow-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.allow-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; word-break: break-all; }

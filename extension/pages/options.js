@@ -2,7 +2,7 @@
 // Talks to background.js with chrome.runtime.sendMessage; every reply is { ok, error?, ... }.
 
 import { importAny, exportOptions, newId } from '../lib/options.js';
-import { isTightening } from '../lib/rules.js';
+import { isTightening, normalizeAllowEntry, isChannelEntry } from '../lib/rules.js';
 import { isPublicKey } from '../shared/protocol.js';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -49,12 +49,14 @@ let animateNext = false;   // fade the next panel in (tab switches only, never o
 const DRAFT_TABS = [
   { id: 'lists', label: 'Lists' },
   { id: 'protection', label: 'Protection' },
+  { id: 'allowlist', label: 'Allowlist' },
   { id: 'partner', label: 'Partner' },
   { id: 'lock', label: 'Lock in' },
 ];
 const LOCKED_TABS = [
   { id: 'lists', label: 'Lists' },
   { id: 'protection', label: 'Protection' },
+  { id: 'allowlist', label: 'Allowlist' },
   { id: 'partner', label: 'Partner' },
 ];
 
@@ -223,6 +225,7 @@ function fromState(cfg = {}) {
     adultContentBlocked: !!cfg.adultContentBlocked,
     blockIncognito: cfg.blockIncognito !== false,
     showTimer: cfg.showTimer !== false,
+    allowlist: Array.isArray(cfg.allowlist) ? cfg.allowlist.filter((e) => typeof e === 'string') : [],
     lists: (Array.isArray(cfg.lists) ? cfg.lists : []).map((l) => ({
       ...l,
       sites: Array.isArray(l.sites) ? l.sites : [],
@@ -297,6 +300,7 @@ function cleanConfig(c) {
     adultContentBlocked: !!c.adultContentBlocked,
     blockIncognito: c.blockIncognito !== false,
     showTimer: c.showTimer !== false,
+    allowlist: [...new Set((c.allowlist || []).map(normalizeAllowEntry).filter(Boolean))],
     lists: c.lists.map(cleanList),
     pubKey: isPublicKey(c.pubKey) ? c.pubKey : null,
     companionUrl: String(c.companionUrl || '').trim(),
@@ -361,6 +365,76 @@ async function copyText(text) {
   } catch {
     setStatus('Could not copy automatically. Select the link and copy it.', 'error');
   }
+}
+
+// Channels and links that are always allowed, whatever the lists, budgets or timers say.
+// Adding is loosening, so once locked it needs the partner; removing is free.
+function allowlistSection() {
+  const listBox = el('ul', { class: 'allow-list' });
+  const input = el('input', {
+    type: 'text',
+    placeholder: '@channelname, or a link to a video or page',
+    autocomplete: 'off',
+    spellcheck: false,
+    'aria-label': 'Channel or link to always allow',
+  });
+
+  function draw() {
+    const entries = working.allowlist;
+    listBox.replaceChildren(...(entries.length
+      ? entries.map((entry) => el(
+        'li',
+        { class: 'allow-item' },
+        el('span', { text: `${isChannelEntry(entry) ? 'Channel' : 'Link'}: ${entry}` }),
+        button('Remove', async () => {
+          working.allowlist = working.allowlist.filter((e) => e !== entry);
+          if (phase === 'draft') {
+            draftChanged();
+            draw();
+            return;
+          }
+          const res = await saveNow();
+          if (res.ok) renderLocked();
+        }, 'danger'),
+      ))
+      : [el('li', { class: 'hint', text: 'Nothing allowlisted yet.' })]));
+  }
+
+  async function add() {
+    const entry = normalizeAllowEntry(input.value);
+    if (!entry) return setStatus('Enter a channel like @name, or a full link.', 'error');
+    if (working.allowlist.includes(entry)) return setStatus('That is already on the allowlist.', 'error');
+    if (phase === 'locked') {
+      const ok = await requestChange({ action: 'ALLOW_ADD', site: entry, desc: `Always allow ${entry}`, payload: { entry } });
+      if (ok) input.value = '';
+      return undefined;
+    }
+    working.allowlist.push(entry);
+    input.value = '';
+    setStatus('', '');
+    draftChanged();
+    draw();
+    return undefined;
+  }
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') add();
+  });
+
+  draw();
+  return section(
+    'Always allowed',
+    el('p', {
+      class: 'hint',
+      text: 'These are never blocked, even when the time on a site is used up or its list is active. Add a YouTube channel (@name) or a link. A video link allows that one video; a page link also allows everything under it. Adult blocking still applies.',
+    }),
+    el('p', {
+      class: 'hint',
+      text: 'Channels are matched by looking up who uploaded the video, so they need an internet connection. If the lookup fails, the video stays blocked.',
+    }),
+    listBox,
+    el('div', { class: 'actions' }, input, button(phase === 'locked' ? 'Ask partner to add' : 'Add', add, 'primary')),
+    phase === 'locked' ? el('p', { class: 'hint', text: 'Adding needs approval from your partner. Removing is free.' }) : null,
+  );
 }
 
 // Cosmetic setting, so it is free to change in both modes.
@@ -622,6 +696,7 @@ function renderDraft() {
       ),
       timerToggleSection(),
     ],
+    allowlist: [allowlistSection()],
     partner: [
       withClass(section(
         'Partner',
@@ -1079,6 +1154,7 @@ function renderLocked() {
       section('Private windows', incognitoLockedBlock()),
       timerToggleSection(),
     ],
+    allowlist: () => [allowlistSection()],
     partner: () => [section('Partner', partnerLockedBlock())],
   };
   app.replaceChildren(

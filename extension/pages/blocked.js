@@ -24,6 +24,7 @@ function showError(text) {
 
 function reasonText(d) {
   if (d.reason === 'adult') return 'Adult content is blocked.';
+  if (d.reason === 'search-video') return 'Watching videos inside search results is blocked. Open the video on its own site instead.';
   if (d.reason === 'schedule') return 'This site is blocked right now.';
   if (d.reason === 'budget') return `Daily limit reached (used ${Math.round(d.usedMinutes)} of ${d.budgetMinutes} min).`;
   return 'This site is blocked.';

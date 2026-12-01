@@ -13,6 +13,7 @@ const DEFAULT_WHAT = {
   ADULT_OFF: 'Asks to turn off the adult-content block.',
   INCOGNITO_OFF: 'Asks to turn off blocking in incognito windows.',
   REPAIR: 'Asks to replace the pairing code.',
+  ALLOW_ADD: 'Asks to always allow a channel or link.',
 };
 
 /** Tiny DOM builder. Strings become text nodes, so user data is never parsed as HTML. */

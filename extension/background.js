@@ -1,6 +1,9 @@
 // Brainrot Buddy service worker. All state lives in chrome.storage.local because the worker is suspended
 // between events. The adult-domain Set is the only module-level cache.
-import { evaluateUrl, hostFromUrl, hostMatchesPattern, normalizeUsage, isTightening, todayString } from './lib/rules.js';
+import {
+  evaluateUrl, hostFromUrl, hostMatchesPattern, normalizeUsage, isTightening, todayString,
+  parseYouTube, normalizeAllowEntry, isChannelEntry,
+} from './lib/rules.js';
 import { verify } from './shared/crypto.js';
 import { parseFragment, approvalMessage, randomId, buildRequestUrl, isPublicKey, ACTIONS } from './shared/protocol.js';
 
@@ -10,7 +13,7 @@ const REQUEST_TTL_MS = 60 * MIN;
 const KEYS = ['config', 'usage', 'delayState', 'grants', 'pending', 'tracking'];
 
 const fail = (error) => ({ ok: false, error });
-const defaultConfig = () => ({ phase: 'draft', adultContentBlocked: false, blockIncognito: true, showTimer: true, lists: [], pubKey: null, companionUrl: '' });
+const defaultConfig = () => ({ phase: 'draft', adultContentBlocked: false, blockIncognito: true, showTimer: true, allowlist: [], lists: [], pubKey: null, companionUrl: '' });
 // Private tabs are only skipped when the user turned "block in incognito" off.
 const skipTab = (config, tab) => !!tab?.incognito && !config.blockIncognito;
 const pageUrl = (page, u) => chrome.runtime.getURL(`pages/${page}?u=${encodeURIComponent(u)}`);
@@ -59,9 +62,30 @@ function loadAdult() {
   return adultPromise;
 }
 
+// Uploader of a YouTube video as "@handle" or "channel/ID", via YouTube's public oEmbed endpoint (no cookies sent).
+// Cached for the life of the worker. Null when unknown (offline, private video, unusual channel URL).
+const channelCache = new Map();
+async function channelOf(videoId) {
+  if (channelCache.has(videoId)) return channelCache.get(videoId);
+  let channel = null;
+  try {
+    const watch = `https://www.youtube.com/watch?v=${videoId}`;
+    const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watch)}`, {
+      credentials: 'omit', signal: AbortSignal.timeout(4000),
+    });
+    if (r.ok) channel = parseYouTube((await r.json()).author_url)?.channel ?? null;
+    channelCache.set(videoId, channel);
+  } catch {
+    // not cached, so the next check retries
+  }
+  return channel;
+}
+
 async function decide(s, url, now = Date.now()) {
+  const yt = s.config.allowlist.some(isChannelEntry) ? parseYouTube(url) : null;
+  const videoChannel = yt?.videoId ? await channelOf(yt.videoId) : null;
   return evaluateUrl({
-    config: s.config, usage: s.usage, delayState: s.delayState, grants: s.grants, url, now,
+    config: s.config, usage: s.usage, delayState: s.delayState, grants: s.grants, url, now, videoChannel,
     adultSet: s.config.adultContentBlocked ? await loadAdult() : null,
     companionHost: hostFromUrl(s.config.companionUrl),
   });
@@ -69,15 +93,20 @@ async function decide(s, url, now = Date.now()) {
 
 // ---------- navigation enforcement (not locked: read-only) ----------
 
-chrome.webNavigation.onBeforeNavigate.addListener(async (d) => {
+async function enforceNavigation(d, blockOnly = false) {
   if (d.frameId !== 0) return;
   const s = await read();
   if (s.config.phase !== 'locked') return;
   if (skipTab(s.config, await chrome.tabs.get(d.tabId).catch(() => null))) return;
   const { action } = await decide(s, d.url);
   if (action === 'block') chrome.tabs.update(d.tabId, { url: pageUrl('blocked.html', d.url) }).catch(() => {});
-  if (action === 'delay') chrome.tabs.update(d.tabId, { url: pageUrl('delay.html', d.url) }).catch(() => {});
-}, { url: [{ schemes: ['http', 'https'] }] });
+  if (action === 'delay' && !blockOnly) chrome.tabs.update(d.tabId, { url: pageUrl('delay.html', d.url) }).catch(() => {});
+}
+
+const httpFilter = { url: [{ schemes: ['http', 'https'] }] };
+chrome.webNavigation.onBeforeNavigate.addListener(enforceNavigation, httpFilter);
+// Search engines like DuckDuckGo switch to their Videos tab without a page load.
+chrome.webNavigation.onHistoryStateUpdated.addListener((d) => enforceNavigation(d, true), httpFilter);
 
 // ---------- time tracking ----------
 
@@ -107,8 +136,11 @@ async function syncLocked(now) {
   let enforce = null;
   if (tab && s.config.phase === 'locked' && !skipTab(s.config, tab)) {
     const d = await decide(s, tab.url, now);
-    if (d.action === 'block') enforce = tab;
-    else if (d.action === 'allow' && (d.trackKeys.length || d.delayKeys.length)) {
+    // A tab that is already open when its delay lapses (e.g. after sleep, or after >5 min unfocused) never
+    // navigates, so it would be neither delayed nor tracked. Send it through the delay page like a fresh visit.
+    if (d.action === 'block') enforce = { ...tab, page: 'blocked.html' };
+    else if (d.action === 'delay') enforce = { ...tab, page: 'delay.html' };
+    else if (d.trackKeys.length || d.delayKeys.length) {
       s.tracking = { keys: d.trackKeys, delayKeys: d.delayKeys, since: now };
     }
   }
@@ -119,7 +151,7 @@ async function syncLocked(now) {
 async function syncAndEnforce() {
   try {
     const tab = await withLock(() => syncLocked(Date.now()));
-    if (tab) await chrome.tabs.update(tab.id, { url: pageUrl('blocked.html', tab.url) });
+    if (tab) await chrome.tabs.update(tab.id, { url: pageUrl(tab.page, tab.url) });
   } catch (e) {
     console.error('Brainrot Buddy: sync failed', e);
   }
@@ -209,6 +241,12 @@ function applyAction(s, p, minutes, now) {
     case 'INCOGNITO_OFF':
       c.blockIncognito = false;
       return 'Blocking in incognito turned off.';
+    case 'ALLOW_ADD': {
+      const entry = normalizeAllowEntry(p.site); // the signed string, so the partner approves exactly this
+      if (!entry) throw new Error('That is not a valid channel or link.');
+      if (!c.allowlist.includes(entry)) c.allowlist.push(entry);
+      return `Always allowing ${entry}.`;
+    }
     case 'REPAIR':
       c.pubKey = p.payload.pubKey;
       return 'Partner re-paired.';
@@ -258,6 +296,7 @@ function cleanConfig(input, prev) {
     adultContentBlocked: c.adultContentBlocked === true,
     blockIncognito: c.blockIncognito !== false,
     showTimer: c.showTimer !== false, // cosmetic, so it can be changed freely even when locked
+    allowlist: [...new Set((Array.isArray(c.allowlist) ? c.allowlist : []).map(normalizeAllowEntry).filter(Boolean))].slice(0, 200),
     lists: (Array.isArray(c.lists) ? c.lists : []).map(cleanList).filter(Boolean),
     pubKey: isPublicKey(c.pubKey) ? c.pubKey : null,
     companionUrl: typeof c.companionUrl === 'string' ? c.companionUrl.trim() : '',
@@ -270,6 +309,7 @@ function lockedChangeBlocked(o, n) {
   if (n.pubKey !== o.pubKey || n.companionUrl !== o.companionUrl) return true;
   if (o.adultContentBlocked && !n.adultContentBlocked) return true;
   if (o.blockIncognito && !n.blockIncognito) return true;
+  if (n.allowlist.some((e) => !o.allowlist.includes(e))) return true; // adding is loosening, removing is free
   return o.lists.some((ol) => {
     const nl = n.lists.find((x) => x.id === ol.id);
     return !nl || !isTightening(ol, nl);
@@ -319,6 +359,12 @@ function checkPayload(action, p, c) {
   if (action === 'INCOGNITO_OFF') {
     if (!c.blockIncognito) throw new Error('Blocking in incognito is already off.');
     return {};
+  }
+  if (action === 'ALLOW_ADD') {
+    const entry = normalizeAllowEntry(data.entry);
+    if (!entry) throw new Error('That is not a valid channel or link.');
+    if (c.allowlist.includes(entry)) throw new Error('That is already on the allowlist.');
+    return { entry };
   }
   if (action === 'REPAIR') {
     if (!isPublicKey(data.pubKey)) throw new Error('Invalid pairing code.');

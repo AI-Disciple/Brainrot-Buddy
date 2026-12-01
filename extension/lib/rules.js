@@ -63,7 +63,125 @@ export function isAdultHost(host, adultSet) {
   return null;
 }
 
-export function evaluateUrl({ config, usage, delayState = {}, grants = [], url, now, adultSet = null, companionHost = null }) {
+// Video tabs of search engines, where results play inline instead of sending you to the video's own site.
+// Returns the search host (so a grant for it lifts the block) or null. Video embeds on other sites are untouched.
+export function searchVideoHost(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = u.hostname.toLowerCase();
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  const q = u.searchParams;
+  const path = u.pathname;
+  const is = (domain) => host === domain || host.endsWith('.' + domain);
+  let hit = false;
+  if (/^(www\.)?google\.[a-z.]{2,6}$/.test(host)) {
+    hit = path.startsWith('/search') && (q.get('tbm') === 'vid' || q.get('udm') === '7');
+  } else if (is('bing.com')) {
+    hit = path.startsWith('/videos');
+  } else if (is('duckduckgo.com')) {
+    hit = q.get('iax') === 'videos' || q.get('ia') === 'videos' || q.get('iar') === 'videos';
+  } else if (is('search.brave.com')) {
+    hit = path.startsWith('/videos');
+  } else if (is('video.search.yahoo.com')) {
+    hit = true;
+  } else if (is('search.yahoo.com')) {
+    hit = path.startsWith('/search/video') || path.startsWith('/video');
+  } else if (is('startpage.com')) {
+    hit = q.get('cat') === 'video';
+  } else if (is('ecosia.org')) {
+    hit = path.startsWith('/videos');
+  } else if (is('qwant.com')) {
+    hit = q.get('t') === 'videos';
+  } else if (is('kagi.com')) {
+    hit = path.startsWith('/videos');
+  } else if (/^(www\.)?yandex\.[a-z.]{2,6}$/.test(host)) {
+    hit = path.startsWith('/video');
+  }
+  return hit ? host : null;
+}
+
+// ---------- allowlist ----------
+// Entries are strings: "@handle" or "channel/UC..." for a YouTube channel, otherwise a link (host + path, no query).
+// An allowlisted page is always allowed, whatever the lists, budgets or timers say.
+
+const YT_HOSTS = new Set(['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com']);
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+function bareHost(host) {
+  return String(host).toLowerCase().replace(/^www\./, '');
+}
+
+// { videoId, channel } for a YouTube URL; channel is "@handle" or "channel/ID" on channel pages.
+export function parseYouTube(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = bareHost(u.hostname);
+  const parts = u.pathname.split('/').filter(Boolean);
+  let videoId = null;
+  let channel = null;
+  if (host === 'youtu.be') {
+    videoId = parts[0] || null;
+  } else if (YT_HOSTS.has(host)) {
+    if (parts[0] === 'watch') videoId = u.searchParams.get('v');
+    else if (['shorts', 'embed', 'live', 'v'].includes(parts[0])) videoId = parts[1] || null;
+    else if (parts[0]?.startsWith('@')) channel = parts[0].toLowerCase();
+    else if (parts[0] === 'channel' && parts[1]) channel = `channel/${parts[1]}`;
+  } else {
+    return null;
+  }
+  return { videoId: videoId && VIDEO_ID.test(videoId) ? videoId : null, channel };
+}
+
+// Turns what the user typed into a stored entry, or null if it is not usable.
+export function normalizeAllowEntry(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text || /\s/.test(text)) return null;
+  if (/^@[\w.-]{3,}$/.test(text)) return text.toLowerCase();
+  let u;
+  try {
+    u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname.includes('.')) return null;
+  const yt = parseYouTube(u.href);
+  if (yt?.channel) return yt.channel;
+  if (yt?.videoId) return `youtube.com/watch?v=${yt.videoId}`;
+  return bareHost(u.hostname) + u.pathname.replace(/\/+$/, '');
+}
+
+export const isChannelEntry = (e) => e.startsWith('@') || e.startsWith('channel/');
+
+// channel is the uploader of the video at url (resolved by the background), or null when unknown.
+export function isAllowlisted(allowlist, url, channel = null) {
+  if (!allowlist?.length) return false;
+  const yt = parseYouTube(url);
+  const urlChannel = yt?.channel || (channel ? channel.toLowerCase() : null);
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  const key = bareHost(u.hostname) + u.pathname.replace(/\/+$/, '');
+  return allowlist.some((entry) => {
+    if (isChannelEntry(entry)) return !!urlChannel && urlChannel === entry.toLowerCase();
+    const want = parseYouTube(`https://${entry}`);
+    if (want?.videoId) return yt?.videoId === want.videoId;
+    const e = entry.toLowerCase();
+    return key.toLowerCase() === e || key.toLowerCase().startsWith(e + '/');
+  });
+}
+
+export function evaluateUrl({ config, usage, delayState = {}, grants = [], url, now, adultSet = null, companionHost = null, videoChannel = null }) {
   const allow = {
     action: 'allow', reason: null, site: null, listName: null, message: null,
     budgetMinutes: null, usedMinutes: null, delaySeconds: 0, trackKeys: [], delayKeys: [],
@@ -77,6 +195,11 @@ export function evaluateUrl({ config, usage, delayState = {}, grants = [], url, 
     const site = isAdultHost(host, adultSet);
     if (site) return { ...allow, action: 'block', reason: 'adult', site };
   }
+
+  const videoHost = searchVideoHost(url);
+  if (videoHost) return { ...allow, action: 'block', reason: 'search-video', site: videoHost };
+
+  if (isAllowlisted(config.allowlist, url, videoChannel)) return allow;
 
   // Every active list entry that covers this host.
   const date = new Date(now);
