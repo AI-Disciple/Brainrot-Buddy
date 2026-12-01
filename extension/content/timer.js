@@ -1,9 +1,7 @@
 // On-page countdown (top-left corner) for timed sites. Plain content script: no imports, no page access.
-// The background decides what is timed; this only draws it. Counts down locally and re-syncs every few seconds.
+// The background decides what is timed; this only draws it. Counts down locally and re-syncs when stored state changes.
 (() => {
-  if (window.top !== window) return;
-
-  const SYNC_MS = 5000;
+  const SYNC_MS = 60000; // fallback only; storage changes trigger a sync right away
   let host = null; // element holding the shadow root
   let label = null;
   let endsAt = 0; // 0 = nothing to show
@@ -17,13 +15,18 @@
     return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
   }
 
+  let renderTimer = 0;
+  let syncTimer = 0;
+
   function hide() {
+    clearInterval(renderTimer);
+    renderTimer = 0;
     if (host) host.remove();
     host = label = null;
   }
 
   function show() {
-    if (host) return;
+    if (host && host.isConnected) return;
     host = document.createElement('div');
     const root = host.attachShadow({ mode: 'closed' });
     const style = document.createElement('style');
@@ -43,6 +46,7 @@
     // An element in fullscreen already covers this overlay; hiding it explicitly keeps it from reappearing oddly.
     if (!endsAt || document.fullscreenElement) return hide();
     show();
+    if (!renderTimer) renderTimer = setInterval(render, 1000);
     const left = endsAt - Date.now();
     label.textContent = format(left);
     label.classList.toggle('low', left < 60000);
@@ -60,10 +64,19 @@
     render();
   }
 
-  setInterval(render, 1000);
-  setInterval(sync, SYNC_MS);
-  document.addEventListener('visibilitychange', sync);
+  // Poll only while the tab is visible; hidden tabs stay idle.
+  function schedule() {
+    clearInterval(syncTimer);
+    syncTimer = 0;
+    if (document.visibilityState === 'visible') syncTimer = setInterval(sync, SYNC_MS);
+  }
+  document.addEventListener('visibilitychange', () => { schedule(); sync(); });
   window.addEventListener('focus', sync);
   document.addEventListener('fullscreenchange', render);
+  // The background writes usage/grants/config whenever the timed state may have changed.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && ['usage', 'grants', 'config', 'tracking'].some((k) => k in changes)) sync();
+  });
+  schedule();
   sync();
 })();
