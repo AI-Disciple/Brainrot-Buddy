@@ -14,7 +14,7 @@
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["content/timer.js"],
+      "js": ["content/timer.js", "content/local.js"],
       "all_frames": false,
       "run_at": "document_idle"
     }

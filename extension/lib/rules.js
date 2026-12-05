@@ -211,7 +211,7 @@ export function isAllowlisted(allowlist, url, channel = null) {
   });
 }
 
-export function evaluateUrl({ config, usage, delayState = {}, grants = [], url, now, companionHost = null, videoChannel = null }) {
+export function evaluateUrl({ config, usage, delayState = {}, grants = [], url, now, companionHost = null, videoChannel = null, localBlock = null }) {
   const allow = {
     action: 'allow', reason: null, site: null, listName: null, message: null,
     budgetMinutes: null, usedMinutes: null, delaySeconds: 0, trackKeys: [], delayKeys: [],
@@ -220,6 +220,10 @@ export function evaluateUrl({ config, usage, delayState = {}, grants = [], url, 
   if (!host || host === companionHost || config.phase !== 'locked') return allow;
 
   if (grants.some(g => g.expiresAt > now && hostMatchesPattern(host, g.site))) return allow;
+
+  // Optional rule added by this install (see extension/local/index.js): { reason, site } to block, else null.
+  const extra = localBlock?.(host);
+  if (extra) return { ...allow, action: 'block', reason: extra.reason, site: extra.site };
 
   const videoHost = searchVideoHost(url);
   if (videoHost) return { ...allow, action: 'block', reason: 'search-video', site: videoHost };

@@ -5,6 +5,7 @@ import {
   parseYouTube, normalizeAllowEntry, isChannelEntry, cleanSchedule,
 } from './lib/rules.js';
 import { SITE_RE } from './lib/options.js';
+import local from './local/index.js'; // optional local additions; empty unless this install adds some
 import { verify } from './shared/crypto.js';
 import { parseFragment, approvalMessage, randomId, buildRequestUrl, isPublicKey, ACTIONS } from './shared/protocol.js';
 
@@ -14,10 +15,15 @@ const REQUEST_TTL_MS = 60 * MIN;
 const KEYS = ['config', 'usage', 'delayState', 'grants', 'pending', 'tracking'];
 
 const fail = (error) => ({ ok: false, error });
-const defaultConfig = () => ({ phase: 'draft', blockIncognito: true, showTimer: true, allowlist: [], lists: [], pubKey: null, companionUrl: '' });
+const defaultConfig = () => ({ phase: 'draft', blockIncognito: true, showTimer: true, allowlist: [], lists: [], pubKey: null, companionUrl: '', ...local.defaults });
 // Private tabs are only skipped when the user turned "block in incognito" off.
 const skipTab = (config, tab) => !!tab?.incognito && !config.blockIncognito;
 const pageUrl = (page, u) => chrome.runtime.getURL(`pages/${page}?u=${encodeURIComponent(u)}`);
+// What local additions may use from here.
+const localApi = {
+  read, skipTab, hostFromUrl, hostMatchesPattern,
+  blockTab: (tab) => chrome.tabs.update(tab.id, { url: pageUrl('blocked.html', tab.url) }).catch(() => {}),
+};
 const statusUrl = (kind, text) => chrome.runtime.getURL(`pages/status.html?kind=${kind}&text=${encodeURIComponent(text)}`);
 // Origin + path without index.html or trailing slashes, so the companion matches however it is hosted.
 const pageKey = (u) => u.origin + u.pathname.replace(/index\.html$/, '').replace(/\/+$/, '');
@@ -88,8 +94,10 @@ async function channelOf(videoId) {
 async function decide(s, url, now = Date.now()) {
   const yt = s.config.allowlist.some(isChannelEntry) ? parseYouTube(url) : null;
   const videoChannel = yt?.videoId ? await channelOf(yt.videoId) : null;
+  const prepared = await local.prepare?.(s.config, url);
   return evaluateUrl({
     config: s.config, usage: s.usage, delayState: s.delayState, grants: s.grants, url, now, videoChannel,
+    localBlock: local.block ? (host) => local.block(prepared, { config: s.config, host, url }) : null,
     companionHost: hostFromUrl(s.config.companionUrl),
   });
 }
@@ -103,6 +111,10 @@ async function enforceNavigation(d, blockOnly = false) {
   // Only look the tab up when private tabs can be skipped at all (saves a tabs.get on every navigation).
   if (!s.config.blockIncognito && skipTab(s.config, await chrome.tabs.get(d.tabId).catch(() => null))) return;
   const { action } = await decide(s, d.url);
+  if (action === 'allow') {
+    const to = local.rewrite?.({ config: s.config, grants: s.grants, url: d.url, now: Date.now() });
+    if (to) chrome.tabs.update(d.tabId, { url: to }).catch(() => {});
+  }
   if (action === 'block') chrome.tabs.update(d.tabId, { url: pageUrl('blocked.html', d.url) }).catch(() => {});
   if (action === 'delay' && !blockOnly) chrome.tabs.update(d.tabId, { url: pageUrl('delay.html', d.url) }).catch(() => {});
 }
@@ -303,8 +315,11 @@ function applyAction(s, p, minutes, now) {
       if (p.site !== repairSite(p.payload.pubKey)) throw new Error('This request does not match the new pairing code.');
       c.pubKey = p.payload.pubKey;
       return 'Partner re-paired.';
-    default:
-      throw new Error('Unknown action.');
+    default: {
+      const extra = local.actions?.[p.action];
+      if (!extra) throw new Error('Unknown action.');
+      return extra.apply(c, p);
+    }
   }
 }
 
@@ -355,6 +370,7 @@ function cleanConfig(input, prev) {
     lists: (Array.isArray(c.lists) ? c.lists : []).slice(0, 100).map(cleanList).filter(Boolean),
     pubKey: isPublicKey(c.pubKey) ? c.pubKey : null,
     companionUrl: typeof c.companionUrl === 'string' ? c.companionUrl.trim() : '',
+    ...local.cleanConfig?.(c),
   };
 }
 
@@ -363,6 +379,7 @@ function cleanConfig(input, prev) {
 function lockedChangeBlocked(o, n) {
   if (n.pubKey !== o.pubKey || n.companionUrl !== o.companionUrl) return true;
   if (o.blockIncognito && !n.blockIncognito) return true;
+  if (local.loosened?.(o, n)) return true;
   if (n.allowlist.some((e) => !o.allowlist.includes(e))) return true; // adding is loosening, removing is free
   return o.lists.some((ol) => {
     const nl = n.lists.find((x) => x.id === ol.id);
@@ -385,7 +402,7 @@ async function lockIn() {
   if (c.phase !== 'draft') return fail('Already locked.');
   if (!isPublicKey(c.pubKey)) return fail('Paste the pairing code from your partner first.');
   if (!hostFromUrl(c.companionUrl)) return fail('The companion URL is missing or invalid.');
-  if (!c.lists.length) return fail('Add a list first.');
+  if (!c.lists.length && !local.hasProtection?.(c)) return fail(local.text?.('lockNeeds') ?? 'Add a list first.');
   c.phase = 'locked';
   await write(s);
   return { ok: true };
@@ -420,7 +437,7 @@ function checkPayload(action, p, c) {
     if (!isPublicKey(data.pubKey)) throw new Error('Invalid pairing code.');
     return { pubKey: data.pubKey };
   }
-  return {};
+  return local.actions?.[action]?.check(data, c) ?? {};
 }
 
 async function createRequest(m) {
@@ -428,7 +445,7 @@ async function createRequest(m) {
   const c = s.config;
   if (!isPublicKey(c.pubKey)) return fail('No partner is paired yet.');
   if (!hostFromUrl(c.companionUrl)) return fail('The companion URL is missing or invalid.');
-  if (!ACTIONS.includes(m.action)) return fail('Unknown action.');
+  if (!ACTIONS.includes(m.action) && !local.actions?.[m.action]) return fail('Unknown action.');
   let site = String(m.site || '').trim().slice(0, 200);
   if (!site) return fail('Missing target.');
   // The signed site string names the new key, so the partner approves exactly that pairing code.
@@ -479,7 +496,7 @@ async function timerInfo(tab) {
 
 // Content scripts run inside web pages, so they may only ask for what they draw. Everything else (settings,
 // requests, state) is for the extension's own pages.
-const CONTENT_MESSAGES = new Set(['timerInfo']);
+const CONTENT_MESSAGES = new Set(['timerInfo', ...Object.keys(local.content || {})]);
 const fromContentScript = (sender) => !!sender.tab && !!sender.url && !sender.url.startsWith(chrome.runtime.getURL(''));
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -538,8 +555,10 @@ async function handleMessage(msg, sender) {
         await write(s);
         return { ok: true };
       });
-    default:
-      return fail('Unknown message type.');
+    default: {
+      const handler = local.content?.[msg.type];
+      return handler ? handler(msg, sender?.tab, localApi) : fail('Unknown message type.');
+    }
   }
 }
 

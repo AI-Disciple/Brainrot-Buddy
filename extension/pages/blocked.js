@@ -1,4 +1,6 @@
 // Blocked screen: explains the block and, when the list is locked and a partner is paired, lets the user ask for time.
+import local from '../local/index.js'; // optional local additions; empty unless this install adds some
+
 const $ = (id) => document.getElementById(id);
 const u = new URLSearchParams(location.search).get('u') || '';
 let site = '';
@@ -23,6 +25,8 @@ function showError(text) {
 }
 
 function reasonText(d) {
+  const extra = local.text?.('blockedReason', d);
+  if (extra) return extra;
   if (d.reason === 'search-video') return 'Watching videos inside search results is blocked. Open the video on its own site instead.';
   if (d.reason === 'schedule') return 'This site is blocked right now.';
   if (d.reason === 'budget') return `Daily limit reached (used ${Math.round(d.usedMinutes)} of ${d.budgetMinutes} min).`;

@@ -31,12 +31,15 @@ function stripHash(url) {
   return i === -1 ? url : url.slice(0, i);
 }
 
-// Compact request format: id~actionIndex~minutes~pubFingerprint~site~note[~desc], each part URL-encoded.
+// Compact request format: id~action~minutes~pubFingerprint~site~note[~desc], each part URL-encoded.
+// action is the index into ACTIONS, or the action's own NAME for actions an install adds locally (so the two sides
+// never depend on the same list order).
 // The description is only sent for actions other than EXTEND (for EXTEND the page rebuilds it).
 const part = (s) => encodeURIComponent(String(s ?? '')).replace(/~/g, '%7E');
 
 export function encodeRequest(r) {
-  const fields = [r.id, ACTIONS.indexOf(r.action), r.minutes, (r.pub || '').slice(0, 8), clip(r.site, 200), clip(r.note, 500)];
+  const i = ACTIONS.indexOf(r.action);
+  const fields = [r.id, i >= 0 ? i : r.action, r.minutes, (r.pub || '').slice(0, 8), clip(r.site, 200), clip(r.note, 500)];
   if (r.action !== 'EXTEND' && r.desc) fields.push(clip(r.desc, 500));
   return fields.map(part).join('~');
 }
@@ -47,8 +50,8 @@ export function decodeRequest(str) {
     const p = String(str).split('~').map(decodeURIComponent);
     if (p.length < 6 || p.length > 7) return null;
     const [id, a, m, pubFp, site, note, desc = ''] = p;
-    if (!/^\d+$/.test(a) || !/^\d+$/.test(m)) return null;
-    const action = ACTIONS[Number(a)];
+    if (!/^\d+$/.test(m)) return null;
+    const action = /^\d+$/.test(a) ? ACTIONS[Number(a)] : /^[A-Z][A-Z_]{1,31}$/.test(a) && !ACTIONS.includes(a) ? a : null;
     const minutes = Number(m);
     if (!action || !ID_RE.test(id) || minutes > 1440 || site.length > 200 || !/^[A-Za-z0-9_-]{0,8}$/.test(pubFp)) return null;
     return {

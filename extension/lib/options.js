@@ -1,6 +1,8 @@
 // Options files: the native format (SPEC 5.1) and the LeechBlock NG import (SPEC 5.2).
 // Pure module, no chrome.* APIs. Password fields from LeechBlock exports are never read.
 
+import local from '../local/index.js'; // optional local additions; empty unless this install adds some
+
 export const FORMAT = 'brainrot-buddy-options';
 const VERSION = 1;
 const MAX_BUDGET = 1440;                 // minutes per day
@@ -82,8 +84,9 @@ export function validateOptions(obj) {
   if (obj.version !== VERSION) errors.push(`unsupported version ${JSON.stringify(obj.version)}, expected ${VERSION}`);
   if (!Array.isArray(obj.lists)) errors.push('lists must be an array');
   const lists = Array.isArray(obj.lists) ? obj.lists.map((l, i) => checkList(l, `lists[${i}]`, errors)) : [];
+  const extra = local.options?.read?.(obj, errors);
   if (errors.length) return { ok: false, errors };
-  return { ok: true, lists: lists.map((l) => ({ id: newId(), ...l })) };
+  return { ok: true, ...extra, lists: lists.map((l) => ({ id: newId(), ...l })) };
 }
 
 // ---------- LeechBlock NG import ----------
@@ -186,7 +189,7 @@ export function importAny(obj) {
   if (isObj(obj) && obj.format === FORMAT) {
     const r = validateOptions(obj);
     return r.ok
-      ? { ok: true, kind: 'native', lists: r.lists, warnings: [] }
+      ? { ok: true, kind: 'native', ...r, warnings: [] }
       : { ok: false, kind: 'native', lists: [], warnings: [], errors: r.errors };
   }
   if (isObj(obj) && 'numSets' in obj) {
@@ -221,6 +224,7 @@ export function exportOptions(config) {
   return {
     format: FORMAT,
     version: VERSION,
+    ...local.options?.write?.(config),
     lists: (config.lists ?? []).map(toFileList),
   };
 }

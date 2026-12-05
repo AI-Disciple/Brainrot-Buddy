@@ -4,10 +4,11 @@
 import { importAny, exportOptions, newId } from '../lib/options.js';
 import { isTightening, normalizeAllowEntry, isChannelEntry } from '../lib/rules.js';
 import { isPublicKey } from '../shared/protocol.js';
+import local from '../local/index.js'; // optional local additions; empty unless this install adds some
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const CHECK_LABELS = [
-  'At least one list',
+  local.text?.('listCheck') ?? 'At least one list',
   'Companion page link entered',
   'Pairing code from your partner entered',
 ];
@@ -21,7 +22,7 @@ const GUIDE_URL = 'https://brainrot-buddy.netlify.app/guide';
 const LOCK_WARNING = [
   'Lock in Brainrot Buddy?',
   '',
-  "After locking, most changes need your partner's approval: removing a site or list, raising a budget, lowering a timer, changing a schedule, or changing the partner.",
+  `After locking, most changes need your partner's approval: removing a site or list, raising a budget, lowering a timer, changing a schedule, ${local.text?.('lockWarningExtra') ?? ''}or changing the partner.`,
   '',
   'Adding lists and sites stays free.',
 ].join('\n');
@@ -217,6 +218,7 @@ function errText(res) {
 function fromState(cfg = {}) {
   return {
     phase: cfg.phase === 'locked' ? 'locked' : 'draft',
+    ...local.cleanConfig?.(cfg),
     blockIncognito: cfg.blockIncognito !== false,
     showTimer: cfg.showTimer !== false,
     allowlist: Array.isArray(cfg.allowlist) ? cfg.allowlist.filter((e) => typeof e === 'string') : [],
@@ -297,6 +299,7 @@ function cleanConfig(c) {
     lists: c.lists.map(cleanList),
     pubKey: isPublicKey(c.pubKey) ? c.pubKey : null,
     companionUrl: String(c.companionUrl || '').trim(),
+    ...local.cleanConfig?.(c),
   };
 }
 
@@ -418,7 +421,7 @@ function allowlistSection() {
     'Always allowed',
     el('p', {
       class: 'hint',
-      text: 'These are never blocked, even when the time on a site is used up or its list is active. Add a YouTube channel (@name) or a link. A video link allows that one video; a page link also allows everything under it.',
+      text: 'These are never blocked, even when the time on a site is used up or its list is active. Add a YouTube channel (@name) or a link. A video link allows that one video; a page link also allows everything under it.' + (local.text?.('allowlistNote') ?? ''),
     }),
     el('p', {
       class: 'hint',
@@ -672,6 +675,7 @@ function renderDraft() {
       ),
     ],
     protection: [
+      ...(local.ui?.draftSections?.({ working, section, el, draftChanged }) ?? []),
       section(
         'Private windows',
         el('label', { class: 'check' }, draftEls.incognito, el('span', { text: 'Also block in incognito (private) windows' })),
@@ -995,9 +999,9 @@ function refreshSummary() {
   if (!draftEls.summaryText) return;
   const lists = working.lists.length;
   const sites = working.lists.reduce((n, l) => n + l.sites.filter((s) => normalizeSite(s.site)).length, 0);
-  draftEls.summaryText.textContent = `${lists} list${lists === 1 ? '' : 's'}, ${sites} site${sites === 1 ? '' : 's'}.`;
+  draftEls.summaryText.textContent = `${lists} list${lists === 1 ? '' : 's'}, ${sites} site${sites === 1 ? '' : 's'}.${local.text?.('summarySuffix', working) ?? ''}`;
   const results = [
-    lists > 0,
+    lists > 0 || !!local.hasProtection?.(working),
     companionUrlOk(working.companionUrl),
     isPublicKey(working.pubKey),
   ];
@@ -1060,6 +1064,7 @@ async function importFile(event) {
 
   const lists = result.lists || [];
   working.lists.push(...lists);
+  local.ui?.applyImport?.(result, working);
   renderLists();
   draftChanged();
   showIoMessages({
@@ -1154,6 +1159,7 @@ function renderLocked() {
   const panels = {
     lists: () => [lockedListsSection()],
     protection: () => [
+      ...(local.ui?.lockedSections?.({ working, section, el, button, requestChange, saveNow, renderLocked }) ?? []),
       section('Private windows', incognitoLockedBlock()),
       timerToggleSection(),
     ],
