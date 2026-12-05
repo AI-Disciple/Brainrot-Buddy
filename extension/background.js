@@ -2,7 +2,7 @@
 // between events.
 import {
   evaluateUrl, hostFromUrl, hostMatchesPattern, normalizeUsage, isTightening, todayString,
-  parseYouTube, normalizeAllowEntry, isChannelEntry, cleanSchedule,
+  parseYouTube, normalizeAllowEntry, isChannelEntry, isAllowlisted, cleanSchedule,
 } from './lib/rules.js';
 import { SITE_RE } from './lib/options.js';
 import local from './local/index.js'; // optional local additions; empty unless this install adds some
@@ -475,6 +475,11 @@ async function timerInfo(tab) {
   const now = Date.now();
   const s = await read(now);
   if (s.config.phase !== 'locked' || !s.config.showTimer || skipTab(s.config, tab)) return none;
+
+  // Always-allowed pages never show a timer, not even one left over from an approval for the site.
+  const yt = s.config.allowlist.some(isChannelEntry) ? parseYouTube(tab.url) : null;
+  const videoChannel = yt?.videoId ? await channelOf(yt.videoId) : null;
+  if (isAllowlisted(s.config.allowlist, tab.url, videoChannel)) return none;
 
   const grant = s.grants.filter((g) => hostMatchesPattern(host, g.site)).sort((a, b) => b.expiresAt - a.expiresAt)[0];
   if (grant) return { ok: true, timer: { kind: 'grant', remainingMs: grant.expiresAt - now } };

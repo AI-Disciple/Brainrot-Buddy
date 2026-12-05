@@ -112,6 +112,8 @@
   });
   window.addEventListener('focus', sync);
   document.addEventListener('fullscreenchange', render);
+  // YouTube opens the next video without a page load; its own event says the page changed.
+  document.addEventListener('yt-navigate-finish', sync);
   // The background writes usage/grants/config whenever the timed state may have changed.
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && ['usage', 'grants', 'config', 'tracking'].some((k) => k in changes)) sync();
