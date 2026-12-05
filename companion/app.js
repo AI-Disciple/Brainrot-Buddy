@@ -138,7 +138,7 @@ function renderSetup() {
       pin,
       h('p', {
         class: 'hint',
-        text: 'At least 10 characters (longer is safer, and letters help). Only you may know it, never the person you are helping. You will type it every time you approve something.',
+        text: 'At least 6 characters (digits are fine). Only you may know it, never the person you are helping. You will type it every time you approve something.',
       }),
     ),
     h('div', {}, h('label', { for: 'pin2', text: 'Repeat your PIN' }), again),

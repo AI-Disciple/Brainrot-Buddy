@@ -691,7 +691,7 @@ function renderDraft() {
         el(
           'ol',
           { class: 'steps' },
-          el('li', { text: 'Your partner opens their companion page, goes to setup, and chooses a PIN (10+ characters) or uses the passphrase the page suggests.' }),
+          el('li', { text: 'Your partner opens their companion page, goes to setup, and chooses a PIN (6+ characters) or uses the passphrase the page suggests.' }),
           el('li', { text: 'They keep the PIN to themselves. You must never learn it.' }),
           el('li', { text: 'They text you a pairing code. Paste it below, along with the companion page link.' }),
         ),
